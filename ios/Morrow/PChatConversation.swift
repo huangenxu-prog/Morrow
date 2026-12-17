@@ -225,102 +225,29 @@ struct PChatConversation: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            ExyteChat.ChatView(messages: mapped) { draft in
-                Task { @MainActor in await outbox.enqueue(draft, store: store) }
-            } messageBuilder: { params in
-                if let entry = store.messages.first(where: { $0.id == params.message.id }),
-                   entry.kind == "audio", params.message.recording == nil {
-                    HStack {
-                        if params.message.user.isCurrentUser { Spacer(minLength: 28) }
-                        VStack(alignment: .leading, spacing: 4) {
-                            quotePreview(params.message)
-                            if let voice = VoiceMessagePayload.parse(entry.body) {
-                                Button {
-                                    Task { await store.loadVoice(voice) }
-                                } label: {
-                                    Label("语音 · \(Int(voice.duration.rounded())) 秒", systemImage: "arrow.down.circle")
-                                        .padding(12)
-                                }
-                                .task { await store.loadVoice(voice) }
-                            } else {
-                                Text("语音暂不可用").padding(12)
-                            }
+            PChatMessageKitTranscript(
+                entries: store.messages,
+                user: store.credentials?.user ?? "",
+                names: Dictionary(uniqueKeysWithValues: ["1", "2"].map { ($0, store.displayName($0)) }),
+                media: store.chatMedia,
+                audio: store.voiceFiles,
+                readByPeer: store.readByPeer,
+                replyTargets: store.replyTargets,
+                submit: { text in await outbox.enqueueText(text, store: store) },
+                onVisible: { entry in
+                    Task { @MainActor in
+                        guard chatVisible, scene == .active, !settings else { return }
+                        if entry.kind == "image" || entry.kind == "video" {
+                            await store.loadChatMedia(entry)
+                        } else if entry.kind == "audio", let voice = VoiceMessagePayload.parse(entry.body) {
+                            await store.loadVoice(voice)
                         }
-                        .padding(6)
-                        .background(params.message.user.isCurrentUser ? pchatBubble : Color.white, in: RoundedRectangle(cornerRadius: 12))
-                        .onLongPressGesture { params.showContextMenuClosure() }
-                        if !params.message.user.isCurrentUser { Spacer(minLength: 28) }
-                    }.foregroundStyle(pchatText)
-                } else if let entry = store.messages.first(where: { $0.id == params.message.id }),
-                   (entry.kind == "image" || entry.kind == "video"), params.message.attachments.isEmpty {
-                    HStack(alignment: .top, spacing: 8) {
-                        if params.message.user.isCurrentUser { Spacer(minLength: 28) }
-                        else { PChatAvatar(id: entry.author) }
-                        VStack(alignment: .trailing, spacing: 4) {
-                            quotePreview(params.message)
-                            Button {
-                                Task { await store.loadChatMedia(entry) }
-                            } label: {
-                                Label(entry.kind == "video" ? "加载视频" : "加载图片",
-                                      systemImage: entry.kind == "video" ? "play.rectangle" : "photo")
-                                    .frame(width: 180, height: 105)
-                            }
-                            .task { await store.loadChatMedia(entry) }
-                            HStack(spacing: 4) {
-                                Text(params.message.createdAt.formatted(date: .omitted, time: .shortened))
-                                if params.message.user.isCurrentUser {
-                                    Image(systemName: store.readByPeer.contains(entry.id) ? "checkmark.circle.fill" : "checkmark")
-                                        .foregroundStyle(store.readByPeer.contains(entry.id) ? pchatGreen : pchatMuted)
-                                }
-                            }.font(.caption2).foregroundStyle(pchatMuted)
+                        if entry.author != store.credentials?.user {
+                            await store.markRead(entry.id)
                         }
-                        .padding(6)
-                        .background(params.message.user.isCurrentUser ? pchatBubble : Color.white,
-                                    in: RoundedRectangle(cornerRadius: 12))
-                        .onLongPressGesture { params.showContextMenuClosure() }
-                        if !params.message.user.isCurrentUser { Spacer(minLength: 28) }
                     }
-                    .padding(.horizontal, 10)
-                } else {
-                    params.defaultMessageView()
                 }
-            } messageMenuAction: { (action: PChatMenu, perform, message) in
-                switch action {
-                case .copy: perform(message, .copy)
-                case .reply:
-                    var original = message
-                    if let entry = store.messages.first(where: { $0.id == message.id }) {
-                        original.attributedText = AttributedString(quoteText(entry))
-                        original.recording = nil
-                        original.attachments = []
-                    }
-                    perform(original, .reply)
-                }
-            }
-            .onWillDisplayCell { message in
-                guard !message.user.isCurrentUser, chatVisible, scene == .active, !settings else { return }
-                Task { @MainActor in
-                    guard chatVisible, scene == .active, !settings else { return }
-                    await store.markRead(message.id)
-                }
-            }
-            .keyboardDismissMode(.interactive)
-            .showAvatar(true)
-            .avatarBuilder { user in PChatAvatar(id: user.id) }
-            .showUsername(false)
-            .showMessageTimeView(true)
-            .setAvailableInputs([.text, .media, .audio])
-            .showNetworkConnectionProblem(false)
-            .linkPreviewsEnabled(false)
-            .chatTheme(colors: .init(
-                mainBG: pchatChatBG, mainTint: pchatGreen, mainText: pchatText,
-                mainCaptionText: pchatMuted, messageMyBG: pchatBubble,
-                messageMyText: pchatText, messageMyTimeText: pchatMuted,
-                messageFriendBG: .white, messageFriendText: pchatText,
-                messageFriendTimeText: pchatMuted, inputBG: .white,
-                inputText: pchatText, inputPlaceholderText: pchatMuted,
-                sendButtonBackground: pchatGreen
-            ))
+            )
             .id(store.historyEpoch)
             if outbox.hasPending {
                 HStack {
