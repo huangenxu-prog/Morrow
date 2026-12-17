@@ -41,6 +41,7 @@ def prepare(root):
         if accountsPointer != nil {
             rpcPointer = dc_jsonrpc_init(accountsPointer)
         }""")
+    src=replace(src, "    public func closeDatabase() {", """    public var isPChatDatabaseReady: Bool {\n        accountsPointer != nil && rpcPointer != nil\n    }\n\n    public func closeDatabase() {""")
     p.write_text(src)
     p=root/"DcCore/DcCore/Extensions/UserDefaults+Extensions.swift"
     src=p.read_text()
@@ -59,7 +60,7 @@ def prepare(root):
     p=root/"deltachat-ios/AppDelegate.swift"
     src=p.read_text()
     src=replace(src, "        migrateToDcAccounts()", """        // Separate test storage: never migrate existing shared accounts.
-        guard dcAccounts.accountsPointer != nil, dcAccounts.rpcPointer != nil else {
+        guard dcAccounts.isPChatDatabaseReady else {
             pchatShowStartupError("无法初始化本地账号数据库。")
             return true
         }""")
