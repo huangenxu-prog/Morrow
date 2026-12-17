@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 private let ink = Color(red: 83/255, green: 107/255, blue: 86/255)
 private let paper = Color(red: 245/255, green: 247/255, blue: 242/255)
 private let leaf = Color(red: 216/255, green: 229/255, blue: 214/255)
-struct Entry: Codable, Identifiable { var id: String; var author: String; var kind: String; var body: String; var created: String }
+struct Entry: Codable, Identifiable { var id: String; var author: String; var kind: String; var body: String; var created: String; var replyTo: String? = nil }
 struct FeedMedia: Codable, Identifiable { var id: String; var kind: String }
 struct FeedComment: Codable, Identifiable { var id: String; var author: String; var text: String; var created: String }
 struct FeedPost: Codable, Identifiable { var id: String; var author: String; var created: String; var text: String; var media: [FeedMedia]; var likes: [String]; var comments: [FeedComment] }
@@ -35,6 +35,7 @@ func keychain(_ value: Data? = nil) -> Data? {
     private var loadingVoice: Set<String> = []
     private let voiceDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatVoice-" + UUID().uuidString, isDirectory: true)
     @Published private(set) var readByPeer: Set<String> = []
+    @Published private(set) var replyTargets: [String: String] = [:]
     private var readByMe: Set<String> = []
     private var markingRead: Set<String> = []
     private var generation = 0
@@ -110,6 +111,22 @@ func keychain(_ value: Data? = nil) -> Data? {
         voiceFiles = [:]
         try? FileManager.default.removeItem(at: voiceDirectory)
     }
+    private struct ReplyRelation: Codable {
+        let id: String
+        let replyTo: String
+    }
+    func refreshReplies() async {
+        guard let c = credentials else { return }
+        let g = generation
+        if let data = try? await request("/v1/messages/replies"),
+           let result = try? JSONDecoder().decode([ReplyRelation].self, from: data),
+           credentials?.token == c.token, !Task.isCancelled, g == generation {
+            let visible = Set(messages.map(\.id))
+            for relation in result where visible.contains(relation.id) {
+                replyTargets[relation.id] = relation.replyTo
+            }
+        }
+    }
     private struct ReadSnapshot: Codable {
         let readByPeer: [String]
         let readByMe: [String]
@@ -156,6 +173,7 @@ func keychain(_ value: Data? = nil) -> Data? {
             lastKnownSequence = max(lastKnownSequence, next)
             await refreshProfiles()
             await refreshReceipts()
+            await refreshReplies()
             // A feed or city failure must never block committed chat history.
             if let data = try? await request("/v1/feed"), let p = try? JSONDecoder().decode([FeedPost].self, from: data),
                !Task.isCancelled, g == generation, serial == appliedSerial { posts = p }
@@ -251,6 +269,7 @@ func keychain(_ value: Data? = nil) -> Data? {
         pendingText.removeValue(forKey: false)
         messages = []
         clearVoiceCache()
+        replyTargets = [:]
         URLCache.shared.removeAllCachedResponses()
     }
     func restore() async {
@@ -259,6 +278,7 @@ func keychain(_ value: Data? = nil) -> Data? {
         clearSequence = 0
         messageCursor = 0
         messages = []
+        replyTargets = [:]
         await refresh()
     }
     func report(_ c:City) async { do { _ = try await request("/v1/presence",method:"POST",body:JSONEncoder().encode(c)); await refresh() } catch {self.error = "城市同步失败。"} }
