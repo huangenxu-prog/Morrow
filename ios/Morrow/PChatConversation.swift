@@ -233,7 +233,10 @@ struct PChatConversation: View {
                 audio: store.voiceFiles,
                 readByPeer: store.readByPeer,
                 replyTargets: store.replyTargets,
-                submit: { text in await outbox.enqueueText(text, store: store) },
+                submit: { text, reply in await outbox.enqueueText(text, replyTo: reply, store: store) },
+                submitMedia: { data, kind, reply in
+                    await outbox.enqueueMedia(data, kind: kind, replyTo: reply, store: store)
+                },
                 onVisible: { entry in
                     Task { @MainActor in
                         guard chatVisible, scene == .active, !settings else { return }
