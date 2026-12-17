@@ -1,7 +1,7 @@
 name: Morrow CI
 on:
   push:
-    branches: [main]
+    branches: [main, rebuild/pchat-1.0-exyte]
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,9 +32,11 @@ jobs:
       - run: xcodebuild -project Morrow.xcodeproj -scheme Morrow -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
         working-directory: ios
       - name: Package unsigned iPhone IPA
+        if: github.ref == 'refs/heads/main'
         run: bash build-unsigned-ipa.sh
         working-directory: ios
       - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
         with:
           name: Morrow-unsigned-IPA
           path: ios/build/dist/
