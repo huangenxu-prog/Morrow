@@ -4,6 +4,7 @@ on:
     branches: [rebuild/pchat-deltachat]
     paths:
       - '.github/workflows/deltachat-device.yml'
+      - 'tools/deltachat/prepare_standalone.py'
   workflow_dispatch:
     inputs:
       app_identifier_prefix:
