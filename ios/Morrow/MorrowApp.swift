@@ -317,8 +317,15 @@ func keychain(_ value: Data? = nil) -> Data? {
     func uploadFeedMedia(_ item: PhotosPickerItem) async throws -> FeedMedia {
         guard let data = try await item.loadTransferable(type: Data.self), data.count <= 50 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
         let kind = item.supportedContentTypes.contains { $0.conforms(to: .movie) } ? "video" : "image"
-        let result = try JSONDecoder().decode([String:String].self, from: await request("/v1/media?kind=\(kind)", method: "POST", body: data, contentType: "application/octet-stream"))
-        guard let id = result["id"] else { throw URLError(.cannotParseResponse) }
+        let uploadData: Data
+        if kind == "image" {
+            uploadData = try await Task.detached(priority: .userInitiated) {
+                try FeedPhotoPreparation.prepare(data)
+            }.value
+        } else {
+            uploadData = data
+        }
+        let id = try await uploadChatData(uploadData, kind: kind)
         return FeedMedia(id: id, kind: kind)
     }
     func publishFeed(_ draft: FeedDraft) async -> Bool {
