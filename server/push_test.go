@@ -14,6 +14,8 @@ import (
     "path/filepath"
     "strings"
     "testing"
+    "time"
+    "errors"
 )
 
 func TestPushOnlyNewMessagesToOtherDevice(t *testing.T) {
@@ -75,4 +77,38 @@ func TestAPNsJWTAndPrivatePayload(t *testing.T) {
     first,err:=p.jwt();if err!=nil{t.Fatal(err)}
     second,err:=p.jwt();if err!=nil||first!=second{t.Fatal("JWT should be reused")}
     if status,err:=p.send(strings.Repeat("2",64));status!=200||err!=nil||!received{t.Fatal(status,err)}
+}
+
+func TestPushStatusAndTransientRetry(t *testing.T) {
+    db,err:=openDB(":memory:")
+    if err!=nil{t.Fatal(err)}
+    if _,err=db.query("CREATE TABLE push_devices(author TEXT PRIMARY KEY,token TEXT NOT NULL UNIQUE)");err!=nil{t.Fatal(err)}
+    token:=strings.Repeat("a",64)
+    if _,err=db.query("INSERT INTO push_devices VALUES(?,?)","1",token);err!=nil{t.Fatal(err)}
+    attempts:=0
+    p:=newPushService(db,func(got string)(int,error){
+        if got!=token{t.Fatal("unexpected device")}
+        attempts++
+        if attempts==1{return 503,errors.New("unavailable")}
+        return 200,nil
+    })
+    p.deliverWithRetry("1",func(time.Duration){})
+    if attempts!=2{t.Fatalf("retry attempts=%d",attempts)}
+    s:=&Server{db:db,push:p,tokens:[2]string{"test-one","test-two"}}
+    for _,tc:=range []struct{token string;status int;registered bool}{
+        {"test-one",200,true},{"test-two",200,false},{"invalid",401,false},
+    }{
+        req:=httptest.NewRequest("GET","/v1/push/device",nil)
+        req.Header.Set("Authorization","Bearer "+tc.token)
+        w:=httptest.NewRecorder();s.ServeHTTP(w,req)
+        if w.Code!=tc.status{t.Fatal(w.Code,w.Body.String())}
+        if w.Code==200{
+            var result map[string]bool
+            if err:=json.Unmarshal(w.Body.Bytes(),&result);err!=nil||len(result)!=2||result["registered"]!=tc.registered||!result["enabled"]{t.Fatal(w.Body.String())}
+        }
+    }
+    p.send=func(string)(int,error){attempts++;return 403,errors.New("invalid provider")}
+    attempts=0
+    p.deliverWithRetry("1",func(time.Duration){t.Fatal("must not retry permanent failure")})
+    if attempts!=1{t.Fatal(attempts)}
 }
