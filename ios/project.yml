@@ -9,6 +9,9 @@ packages:
   ExyteChat:
     url: https://github.com/exyte/Chat.git
     exactVersion: 3.3.7
+  Kingfisher:
+    url: https://github.com/onevcat/Kingfisher.git
+    from: 8.5.0
 targets:
   Morrow:
     type: application
@@ -17,6 +20,8 @@ targets:
     dependencies:
       - package: ExyteChat
         product: ExyteChat
+      - package: Kingfisher
+        product: Kingfisher
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.morrow.privateapp
