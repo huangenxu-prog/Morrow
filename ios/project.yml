@@ -1,0 +1,18 @@
+name: Morrow
+options:
+  deploymentTarget:
+    iOS: '18.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+targets:
+  Morrow:
+    type: application
+    platform: iOS
+    sources: [Morrow]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.morrow.privateapp
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 朝暮
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 仅用于判断双方是否同城并点亮城市，不共享精确位置。
