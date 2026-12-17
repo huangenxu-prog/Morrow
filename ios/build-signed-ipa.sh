@@ -3,7 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${MORROW_PROFILE:?Set MORROW_PROFILE to the intended mobileprovision file}"
-: "${MORROW_SIGN_IDENTITY:?Set MORROW_SIGN_IDENTITY to an installed signing identity}"
+if [[ "${1:-}" != "--check-only" ]]; then
+    : "${MORROW_SIGN_IDENTITY:?Set MORROW_SIGN_IDENTITY to an installed signing identity}"
+fi
 profile="$(cd "$(dirname "$MORROW_PROFILE")" && pwd)/$(basename "$MORROW_PROFILE")"
 test -f "$profile"
 tmp="$(mktemp -d)"
@@ -37,6 +39,16 @@ team="$(sed -n '1p' "$tmp/settings")"
 bundle="$(sed -n '2p' "$tmp/settings")"
 aps="$(sed -n '3p' "$tmp/settings")"
 uuid="$(sed -n '4p' "$tmp/settings")"
+# Preflight is read-only: decode the supplied profile, check APNs entitlement
+# and expiry, then report the actual bundle and APNs environment.
+if [[ "${1:-}" == "--check-only" ]]; then
+    printf 'PROFILE_PREFLIGHT_OK\nBundle ID: %s\nAPNs: %s\n' "$bundle" "$aps"
+    if [[ "$bundle" != "com.morrow.privateapp" ]]; then
+        printf 'WARNING: Profile bundle differs from project default; confirm it matches the currently installed app before upgrade.\n'
+    fi
+    printf 'Device coverage and matching signing identity still require verification.\n'
+    exit 0
+fi
 # Xcode expects an installed matching profile. Install this explicitly selected one.
 profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 mkdir -p "$profiles"
