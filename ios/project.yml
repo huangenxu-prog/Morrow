@@ -28,4 +28,8 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Morrow/Morrow.entitlements
         MORROW_APNS_ENV: development
         INFOPLIST_KEY_CFBundleDisplayName: PChat
+        INFOPLIST_KEY_NSCameraUsageDescription: 用于拍摄并发送图片和视频。
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 用于选择聊天图片、视频及头像。
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 用于将选中的图片或视频保存至相册。
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 用于录制视频声音及后续语音消息。
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 仅用于判断双方是否同城并点亮城市，不共享精确位置。
