@@ -156,6 +156,7 @@ private enum PChatMenu: MessageMenuAction {
 @MainActor
 struct PChatConversation: View {
     @EnvironmentObject private var store: Store
+    @EnvironmentObject private var push: PushDelegate
     @ObservedObject var outbox: PChatOutbox
     @Environment(\.scenePhase) private var scene
     @State private var chatVisible = false
@@ -376,6 +377,9 @@ struct PChatConversation: View {
                                 Text("修改头像与昵称").font(.caption).foregroundStyle(.secondary)
                             }
                         }
+                    }
+                    Section("通知") {
+                        NavigationLink("消息通知") { PChatNotificationSettings() }
                     }
                     Section("本机聊天记录") {
                         Button("一键清除本机聊天记录", role: .destructive) { confirmClear = true }.disabled(outbox.busy)
