@@ -427,6 +427,13 @@ func keychain(_ value: Data? = nil) -> Data? {
         }
     }
 }
+enum PChatBuild {
+    #if PCHAT_TEST_COPY
+    static let isTestCopy = true
+    #else
+    static let isTestCopy = false
+    #endif
+}
 @MainActor final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     @Published var token = ""
     @Published private(set) var notificationTap = 0
@@ -496,13 +503,13 @@ struct Root: View {
             }
         }
         .task(id: "\(scene)-\(store.credentials?.user ?? "")") {
-            guard scene == .active, store.credentials != nil else { return }
+            guard !PChatBuild.isTestCopy, scene == .active, store.credentials != nil else { return }
             if !(await push.activate()), !Task.isCancelled {
                 _ = try? await store.request("/v1/push/device", method: "DELETE")
             }
         }
         .task(id: "\(scene)-\(store.credentials?.user ?? "")-\(push.token)") {
-            guard scene == .active, store.credentials != nil, !push.token.isEmpty else { return }
+            guard !PChatBuild.isTestCopy, scene == .active, store.credentials != nil, !push.token.isEmpty else { return }
             let token = push.token
             let data = try? JSONEncoder().encode(["token":token])
             while !Task.isCancelled {
