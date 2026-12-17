@@ -7,6 +7,7 @@ import Security
 import CoreLocation
 import AVKit
 import UniformTypeIdentifiers
+import Kingfisher
 
 private let ink = Color(red: 0.027, green: 0.478, blue: 0.333)
 private let paper = Color.white
@@ -59,6 +60,10 @@ func keychain(_ value: Data? = nil) -> Data? {
     private var cutoff: String { get { UserDefaults.standard.string(forKey:"messageCutoff") ?? "" } set { UserDefaults.standard.set(newValue,forKey:"messageCutoff") } }
     private let session = URLSession(configuration:.ephemeral)
     init() {
+        // The app owns this image cache. Do not persist a second copy of
+        // decrypted chat images in Kingfisher's disk cache.
+        ImageCache.default.diskStorage.config.expiration = .expired
+        ImageCache.default.clearCache()
         // A new process never needs the previous process's decrypted media files.
         let root = FileManager.default.temporaryDirectory
         if let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
@@ -345,6 +350,9 @@ func keychain(_ value: Data? = nil) -> Data? {
         clearChatMediaCache()
         replyTargets = [:]
         URLCache.shared.removeAllCachedResponses()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            ImageCache.default.clearCache { continuation.resume() }
+        }
     }
     func restore() async {
         generation += 1
