@@ -8,6 +8,21 @@ struct PersonProfile: Codable, Identifiable, Equatable {
     let name: String
     let avatar: String
 }
+struct VoiceMessagePayload: Codable {
+    let media: String
+    let duration: Double
+    let samples: [Double]
+    static func parse(_ body: String) -> Self? {
+        guard let data = body.data(using: .utf8),
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.media.count == 32,
+              value.media.allSatisfy({ "0123456789abcdef".contains($0) }),
+              value.duration.isFinite, value.duration > 0, value.duration <= 600,
+              value.samples.count <= 256,
+              value.samples.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) else { return nil }
+        return value
+    }
+}
 struct ProfileSnapshot: Codable {
     let me: String
     let profiles: [PersonProfile]
@@ -137,7 +152,7 @@ private struct PendingChatDraft: Identifiable {
     init(_ draft: DraftMessage) {
         self.draft = draft
         hasText = !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        partIDs = (0..<(draft.medias.count + (hasText ? 1 : 0))).map { _ in UUID().uuidString }
+        partIDs = (0..<(draft.medias.count + (hasText ? 1 : 0) + (draft.recording == nil ? 0 : 1))).map { _ in UUID().uuidString }
     }
 }
 
@@ -166,12 +181,19 @@ struct PChatConversation: View {
         parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return store.messages.map { entry in
             let mine = entry.author == store.credentials?.user
+            let voice = entry.kind == "audio" ? VoiceMessagePayload.parse(entry.body) : nil
+            let recording = voice.flatMap { value in
+                store.voiceFiles[value.media].map { file in
+                    Recording(duration: value.duration, waveformSamples: value.samples.map { CGFloat($0) }, url: file)
+                }
+            }
             return ExyteChat.Message(
                 id: entry.id,
                 user: ExyteChat.User(id: entry.author, name: store.displayName(entry.author), avatarURL: nil, isCurrentUser: mine),
                 status: mine ? (store.readByPeer.contains(entry.id) ? .readBy([other]) : .sent) : nil,
                 createdAt: parser.date(from: entry.created) ?? Date(timeIntervalSince1970: 0),
-                attributedText: AttributedString(entry.kind == "text" || entry.kind == "emoji" ? entry.body : "")
+                attributedText: AttributedString(entry.kind == "text" || entry.kind == "emoji" ? entry.body : ""),
+                recording: recording
             )
         }
     }
@@ -186,6 +208,23 @@ struct PChatConversation: View {
                 }
             } messageBuilder: { params in
                 if let entry = store.messages.first(where: { $0.id == params.message.id }),
+                   entry.kind == "audio", params.message.recording == nil {
+                    HStack {
+                        if params.message.user.isCurrentUser { Spacer(minLength: 28) }
+                        if let voice = VoiceMessagePayload.parse(entry.body) {
+                            Button {
+                                Task { await store.loadVoice(voice) }
+                            } label: {
+                                Label("语音 · \(Int(voice.duration.rounded())) 秒", systemImage: "arrow.down.circle")
+                                    .padding(12)
+                            }
+                            .task { await store.loadVoice(voice) }
+                        } else {
+                            Text("语音暂不可用").padding(12)
+                        }
+                        if !params.message.user.isCurrentUser { Spacer(minLength: 28) }
+                    }.foregroundStyle(pchatText)
+                } else if let entry = store.messages.first(where: { $0.id == params.message.id }),
                    entry.kind == "image" || entry.kind == "video" {
                     HStack(alignment: .top, spacing: 8) {
                         if params.message.user.isCurrentUser { Spacer(minLength: 28) }
@@ -224,7 +263,7 @@ struct PChatConversation: View {
             .avatarBuilder { user in PChatAvatar(id: user.id) }
             .showUsername(false)
             .showMessageTimeView(true)
-            .setAvailableInputs([.text, .media])
+            .setAvailableInputs([.text, .media, .audio])
             .showNetworkConnectionProblem(false)
             .linkPreviewsEnabled(false)
             .chatTheme(colors: .init(
@@ -319,8 +358,28 @@ struct PChatConversation: View {
                     let i = current.next
                     var kind = "text"
                     var body = current.draft.text
-                    if !(current.hasText && i == 0) {
-                        let media = current.draft.medias[i - (current.hasText ? 1 : 0)]
+                    let mediaIndex = i - (current.hasText ? 1 : 0)
+                    if mediaIndex == current.draft.medias.count, let voice = current.draft.recording {
+                        guard let url = voice.url, url.isFileURL, url.pathExtension.lowercased() == "m4a",
+                              voice.duration.isFinite, voice.duration > 0, voice.duration <= 600 else {
+                            throw URLError(.cannotOpenFile)
+                        }
+                        let values = try url.resourceValues(forKeys: [.fileSizeKey])
+                        guard let size = values.fileSize, size > 0, size <= 10 * 1024 * 1024 else {
+                            throw URLError(.dataLengthExceedsMaximum)
+                        }
+                        let data = try await Task.detached { try Data(contentsOf: url) }.value
+                        let id = try await store.uploadChatData(data, kind: "audio")
+                        let strideBy = max(1, (voice.waveformSamples.count + 255) / 256)
+                        let samples = stride(from: 0, to: voice.waveformSamples.count, by: strideBy).map {
+                            let value = Double(voice.waveformSamples[$0])
+                            return value.isFinite ? min(1, max(0, value)) : 0
+                        }
+                        let payload = VoiceMessagePayload(media: id, duration: voice.duration, samples: samples)
+                        body = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
+                        kind = "audio"
+                    } else if !(current.hasText && i == 0) {
+                        let media = current.draft.medias[mediaIndex]
                         kind = media.type == .image ? "image" : "video"
                         guard let url = await media.getURL(), url.isFileURL else {
                             throw URLError(.cannotOpenFile)
