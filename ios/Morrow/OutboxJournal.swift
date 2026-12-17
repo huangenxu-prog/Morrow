@@ -13,6 +13,13 @@ struct OutboxPart: Codable, Equatable {
 
 struct OutboxJournal {
     let directory: URL
+    private var protectedWriteOptions: Data.WritingOptions {
+        #if os(iOS)
+        return [.atomic, .completeFileProtection]
+        #else
+        return [.atomic]
+        #endif
+    }
     private var manifest: URL { directory.appendingPathComponent("queue.json") }
     func open() throws -> [OutboxPart] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -30,7 +37,7 @@ struct OutboxJournal {
     }
     func write(_ parts: [OutboxPart]) throws {
         let data = try JSONEncoder().encode(parts)
-        try data.write(to: manifest, options: [.atomic, .completeFileProtection])
+        try data.write(to: manifest, options: protectedWriteOptions)
     }
     func mediaURL(_ id: String) -> URL {
         directory.appendingPathComponent(id + ".media")
@@ -39,7 +46,7 @@ struct OutboxJournal {
         guard UUID(uuidString: id) != nil, !data.isEmpty, data.count <= 50 * 1024 * 1024 else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
-        try data.write(to: mediaURL(id), options: [.atomic, .completeFileProtection])
+        try data.write(to: mediaURL(id), options: protectedWriteOptions)
     }
     func removeMedia(_ id: String) {
         try? FileManager.default.removeItem(at: mediaURL(id))
