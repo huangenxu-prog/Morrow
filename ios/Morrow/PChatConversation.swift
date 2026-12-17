@@ -153,6 +153,8 @@ private enum PChatMenu: MessageMenuAction {
 @MainActor
 struct PChatConversation: View {
     @EnvironmentObject private var store: Store
+    @Environment(\.scenePhase) private var scene
+    @State private var chatVisible = false
     @State private var pending: [PendingChatDraft] = []
     @State private var sending = false
     @State private var failed = false
@@ -167,7 +169,7 @@ struct PChatConversation: View {
             return ExyteChat.Message(
                 id: entry.id,
                 user: ExyteChat.User(id: entry.author, name: store.displayName(entry.author), avatarURL: nil, isCurrentUser: mine),
-                status: mine ? .sent : nil,
+                status: mine ? (store.readByPeer.contains(entry.id) ? .readBy([other]) : .sent) : nil,
                 createdAt: parser.date(from: entry.created) ?? Date(timeIntervalSince1970: 0),
                 attributedText: AttributedString(entry.kind == "text" || entry.kind == "emoji" ? entry.body : "")
             )
@@ -190,8 +192,13 @@ struct PChatConversation: View {
                         else { PChatAvatar(id: entry.author) }
                         VStack(alignment: .trailing, spacing: 4) {
                             MediaView(entry: entry)
-                            Text(params.message.createdAt.formatted(date: .omitted, time: .shortened))
-                                .font(.caption2).foregroundStyle(pchatMuted)
+                            HStack(spacing: 4) {
+                                Text(params.message.createdAt.formatted(date: .omitted, time: .shortened))
+                                if params.message.user.isCurrentUser {
+                                    Image(systemName: store.readByPeer.contains(entry.id) ? "checkmark.circle.fill" : "checkmark")
+                                        .foregroundStyle(store.readByPeer.contains(entry.id) ? pchatGreen : pchatMuted)
+                                }
+                            }.font(.caption2).foregroundStyle(pchatMuted)
                         }
                         .padding(6)
                         .background(params.message.user.isCurrentUser ? pchatBubble : Color.white,
@@ -204,6 +211,13 @@ struct PChatConversation: View {
                 }
             } messageMenuAction: { (action: PChatMenu, perform, message) in
                 switch action { case .copy: perform(message, .copy) }
+            }
+            .onWillDisplayCell { message in
+                guard !message.user.isCurrentUser, chatVisible, scene == .active, !settings else { return }
+                Task { @MainActor in
+                    guard chatVisible, scene == .active, !settings else { return }
+                    await store.markRead(message.id)
+                }
             }
             .keyboardDismissMode(.interactive)
             .showAvatar(true)
@@ -243,6 +257,8 @@ struct PChatConversation: View {
             }
         }
         .background(pchatChatBG)
+        .onAppear { chatVisible = true }
+        .onDisappear { chatVisible = false }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.white, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
