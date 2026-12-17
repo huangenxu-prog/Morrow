@@ -20,5 +20,5 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: Morrow/Morrow.entitlements
         MORROW_APNS_ENV: development
-        INFOPLIST_KEY_CFBundleDisplayName: 朝暮
+        INFOPLIST_KEY_CFBundleDisplayName: wechatX
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 仅用于判断双方是否同城并点亮城市，不共享精确位置。
