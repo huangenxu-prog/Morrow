@@ -33,6 +33,7 @@ type Server struct {
 	db     *DB
 	tokens [2]string
 	dir    string
+	events eventHub
 }
 
 func now() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z") }
@@ -113,6 +114,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request, user, table strin
 			fail(w, 409, "id conflict")
 			return
 		}
+		s.events.publish()
 		write(w, Item{a[0], a[1], a[2], a[3], a[4]})
 	default:
 		fail(w, 405, "method")
@@ -198,6 +200,7 @@ func (s *Server) presence(w http.ResponseWriter, r *http.Request, user string) {
 		fail(w, 500, "storage")
 		return
 	}
+	s.events.publish()
 	write(w, map[string]string{"status": "ok"})
 }
 func (s *Server) cities(w http.ResponseWriter, r *http.Request) {
@@ -229,6 +232,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/v1/clock" && r.Method == "GET":
 		write(w, map[string]string{"now": now()})
+	case r.URL.Path == "/v1/events" && r.Method == "GET":
+		s.socket(w, r, u)
 	case r.URL.Path == "/v1/messages":
 		s.items(w, r, u, "messages")
 	case r.URL.Path == "/v1/posts":

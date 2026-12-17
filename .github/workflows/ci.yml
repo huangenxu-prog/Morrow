@@ -15,6 +15,8 @@ jobs:
           go-version-file: server/go.mod
           cache: false
       - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - run: go test ./...
+        working-directory: server
       - run: python3 smoke_test.py
         working-directory: server
   ios:

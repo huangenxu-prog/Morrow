@@ -38,3 +38,6 @@ macOS 安装 Xcode 与 XcodeGen 后，在 ios 目录依次执行 `bash prepare-a
 
 ## 已选定的应用图标
 方案 D（奶白聊天气泡、青绿色远山）。资源从认可的设计板提取，去除外部背景、延展圆角内的颜色为不透明方形；iOS 自行裁切系统圆角。`ios/Design/AppIcon-D.jpg` 是压缩后的 256px 来源，`ios/prepare-assets.sh` 在 macOS 生成 1024px PNG，非原生 1024px 绘制。GitHub Actions 构建前执行该步骤。上一轮服务端 CI 通过，iOS 任务被取消，尚无编译成功证据。
+
+## 0.2 实时同步阶段
+上一轮 4eb6651 的服务端 smoke test 与 iOS unsigned simulator build 均成功（Actions #2）。本轮实现经过 Bearer 鉴权的 `/v1/events` WebSocket，服务端在 SQLite 写入成功后发同步信号；iOS 前台连接、重连时读取服务端状态，后台停止连接。消息仍用 HTTP 幂等写入，进程内同一内容重试复用 ID。新增双设备 WebSocket、鉴权和事件合并测试，CI 验证待完成。生产 HTTPS 反代需支持 Upgrade/Connection 与大于 65 秒的空闲超时。历史查询仍限 200 条、持久发送队列和 APNs 未完成；未部署。

@@ -22,6 +22,9 @@ func keychain(_ value: Data? = nil) -> Data? {
     @Published var messages: [Entry] = []; @Published var posts: [Entry] = []; @Published var cities: [City] = []; @Published var error = ""
     @Published var busy = false
     private var generation = 0
+    private var refreshSerial = 0
+    private var appliedSerial = 0
+    private var pendingText: [Bool: Entry] = [:]
     private var cutoff: String { get { UserDefaults.standard.string(forKey:"messageCutoff") ?? "" } set { UserDefaults.standard.set(newValue,forKey:"messageCutoff") } }
     private let session = URLSession(configuration:.ephemeral)
     func configure(_ c: Credentials) { guard let data = try? JSONEncoder().encode(c) else {return}; _ = keychain(data); credentials = c }
@@ -30,10 +33,56 @@ func keychain(_ value: Data? = nil) -> Data? {
         var r = URLRequest(url:url); r.httpMethod = method; r.setValue("Bearer \(c.token)",forHTTPHeaderField:"Authorization"); r.setValue(contentType,forHTTPHeaderField:"Content-Type"); r.httpBody = body
         let (data,response) = try await session.data(for:r); guard let http = response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {throw URLError(.badServerResponse)}; return data
     }
-    func refresh() async { guard credentials != nil else {return}; let g = generation; do {
-        let m = try JSONDecoder().decode([Entry].self,from:await request("/v1/messages")); guard g == generation else {return}; messages = m.filter{$0.created > cutoff}
-        posts = try JSONDecoder().decode([Entry].self,from:await request("/v1/posts")); cities = try JSONDecoder().decode([City].self,from:await request("/v1/cities"))
-        } catch { if !Task.isCancelled { self.error = "同步失败，请检查网络。" } }
+    func refresh(silent: Bool = false) async {
+        guard credentials != nil else { return }
+        let g = generation
+        refreshSerial += 1
+        let serial = refreshSerial
+        do {
+            let m = try JSONDecoder().decode([Entry].self, from: await request("/v1/messages"))
+            let p = try JSONDecoder().decode([Entry].self, from: await request("/v1/posts"))
+            let c = try JSONDecoder().decode([City].self, from: await request("/v1/cities"))
+            guard !Task.isCancelled, g == generation, serial > appliedSerial else { return }
+            appliedSerial = serial
+            messages = m.filter { $0.created > cutoff }
+            posts = p
+            cities = c
+        } catch {
+            if !silent && !Task.isCancelled { self.error = "同步失败，请检查网络。" }
+        }
+    }
+    func liveSync() async {
+        var delay = 1
+        while !Task.isCancelled {
+            guard let c = credentials else { return }
+            await refresh(silent: true)
+            guard !Task.isCancelled,
+                  var components = URLComponents(string: c.endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/v1/events"),
+                  components.scheme == "https" else { return }
+            components.scheme = "wss"
+            guard let url = components.url else { return }
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(c.token)", forHTTPHeaderField: "Authorization")
+            let socket = session.webSocketTask(with: request)
+            socket.resume()
+            do {
+                try await withTaskCancellationHandler {
+                    while !Task.isCancelled {
+                        let event = try await socket.receive()
+                        if case .string("sync") = event {
+                            delay = 1
+                            await refresh(silent: true)
+                        }
+                    }
+                } onCancel: {
+                    socket.cancel(with: .goingAway, reason: nil)
+                }
+            } catch {}
+            socket.cancel(with: .goingAway, reason: nil)
+            if Task.isCancelled { return }
+            try? await Task.sleep(for: .seconds(delay))
+            delay = min(delay * 2, 15)
+        }
     }
     func send(_ body:String, kind:String = "text", post:Bool = false) async { guard !body.isEmpty,!busy else {return}; busy = true; defer {busy = false}; do { let e = Entry(id:UUID().uuidString,author:"",kind:kind,body:body,created:""); _ = try await request(post ? "/v1/posts":"/v1/messages",method:"POST",body:JSONEncoder().encode(e)); await refresh() } catch {self.error = "发送失败，请重试。"} }
     @discardableResult func sendText(_ value: String, post: Bool) async -> Bool {
@@ -41,9 +90,11 @@ func keychain(_ value: Data? = nil) -> Data? {
         busy = true
         defer { busy = false }
         do {
-            let e = Entry(id: UUID().uuidString, author: "", kind: "text", body: value, created: "")
+            let e = pendingText[post].flatMap { $0.body == value ? $0 : nil } ?? Entry(id: UUID().uuidString, author: "", kind: "text", body: value, created: "")
+            pendingText[post] = e
             _ = try await request(post ? "/v1/posts" : "/v1/messages", method: "POST", body: JSONEncoder().encode(e))
-            await refresh()
+            pendingText.removeValue(forKey: post)
+            await refresh(silent: true)
             return true
         } catch { self.error = "发送失败，请重试。"; return false }
     }
@@ -64,7 +115,7 @@ func keychain(_ value: Data? = nil) -> Data? {
 @main struct MorrowApp: App { @StateObject private var store=Store(); var body: some Scene {WindowGroup {Root().environmentObject(store).tint(ink).preferredColorScheme(.light)}} }
 struct Root: View {
     @EnvironmentObject var store:Store; @Environment(\.scenePhase) var scene; @State private var tab=0; @StateObject private var locator=Locator(); @AppStorage("cityEnabled") private var cityEnabled=false
-    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{Chat()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints()}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:scene){guard scene == .active else{return}; locator.onCity={city in guard cityEnabled else{return}; Task{await store.report(city)}}; if cityEnabled {locator.locate()}; while !Task.isCancelled {await store.refresh(); try? await Task.sleep(for:.seconds(5))}}.alert("朝暮",isPresented:Binding(get:{!store.error.isEmpty},set:{if !$0{store.error=""}})){Button("好",role:.cancel){store.error=""}}message:{Text(store.error)} }
+    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{Chat()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints()}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; locator.onCity={city in guard cityEnabled else{return}; Task{await store.report(city)}}; if cityEnabled {locator.locate()}; await store.liveSync()}.alert("朝暮",isPresented:Binding(get:{!store.error.isEmpty},set:{if !$0{store.error=""}})){Button("好",role:.cancel){store.error=""}}message:{Text(store.error)} }
 }
 struct Setup: View { @EnvironmentObject var store:Store; @State var endpoint=""; @State var token=""; @State var user="1"; var body:some View { Form {Section("朝暮 · Morrow") {Text("仅首次设备配置，不开放注册。") ; TextField("HTTPS 服务地址",text:$endpoint).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField("设备访问密钥",text:$token); Picker("设备",selection:$user){Text("我的设备").tag("1");Text("她的设备").tag("2")}; Button("进入朝暮"){store.configure(Credentials(endpoint:endpoint,token:token,user:user));Task{await store.refresh()}}.disabled(!endpoint.hasPrefix("https://") || token.count<32)}}.scrollContentBackground(.hidden).background(paper)} }
 // MARK: - Approved visual system
