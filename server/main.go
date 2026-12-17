@@ -251,6 +251,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.socket(w, r, u)
 	case r.URL.Path == "/v1/push/device":
 		s.pushDevice(w, r, u)
+	case r.URL.Path == "/v1/messages/read":
+		s.messageReads(w, r, u)
 	case r.URL.Path == "/v1/messages":
 		s.items(w, r, u, "messages")
 	case r.URL.Path == "/v1/feed":
@@ -283,7 +285,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	for _, q := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000", profileSchema, "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,author TEXT,kind TEXT,body TEXT,created TEXT)", "CREATE TABLE IF NOT EXISTS posts(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,author TEXT,kind TEXT,body TEXT,created TEXT)", "CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,kind TEXT,author TEXT)", "CREATE TABLE IF NOT EXISTS cities(id TEXT PRIMARY KEY,name TEXT,first TEXT,source TEXT)", "CREATE TABLE IF NOT EXISTS presence(author TEXT PRIMARY KEY,city TEXT,name TEXT,seen INTEGER)", "CREATE TABLE IF NOT EXISTS push_devices(author TEXT PRIMARY KEY,token TEXT NOT NULL UNIQUE)", "CREATE TABLE IF NOT EXISTS post_likes(post_id TEXT,author TEXT,PRIMARY KEY(post_id,author))", "CREATE TABLE IF NOT EXISTS post_comments(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,post_id TEXT,author TEXT,body TEXT,created TEXT)", "CREATE INDEX IF NOT EXISTS post_comments_post ON post_comments(post_id,seq)"} {
+	for _, q := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000", profileSchema, receiptSchema, "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,author TEXT,kind TEXT,body TEXT,created TEXT)", "CREATE TABLE IF NOT EXISTS posts(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,author TEXT,kind TEXT,body TEXT,created TEXT)", "CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,kind TEXT,author TEXT)", "CREATE TABLE IF NOT EXISTS cities(id TEXT PRIMARY KEY,name TEXT,first TEXT,source TEXT)", "CREATE TABLE IF NOT EXISTS presence(author TEXT PRIMARY KEY,city TEXT,name TEXT,seen INTEGER)", "CREATE TABLE IF NOT EXISTS push_devices(author TEXT PRIMARY KEY,token TEXT NOT NULL UNIQUE)", "CREATE TABLE IF NOT EXISTS post_likes(post_id TEXT,author TEXT,PRIMARY KEY(post_id,author))", "CREATE TABLE IF NOT EXISTS post_comments(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,post_id TEXT,author TEXT,body TEXT,created TEXT)", "CREATE INDEX IF NOT EXISTS post_comments_post ON post_comments(post_id,seq)"} {
 		if _, e = db.query(q); e != nil {
 			log.Fatal(e)
 		}
