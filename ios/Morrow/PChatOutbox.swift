@@ -10,6 +10,7 @@ final class PChatOutbox: ObservableObject {
     @Published private(set) var sending = false
     @Published private(set) var failure: String?
     private var captures: [DraftMessage] = []
+    private var captureFailed = false
     private var journal: OutboxJournal?
     private var account: String?
     var busy: Bool { preparing || sending }
@@ -37,11 +38,12 @@ final class PChatOutbox: ObservableObject {
     }
 
     func resume(_ store: Store) async {
-        guard store.credentials != nil else { return }
+        guard store.credentials != nil, !preparing else { return }
         do {
             let disk = try open(store)
-            if !preparing {
+            if !captures.isEmpty {
                 preparing = true
+                captureFailed = false
                 defer { preparing = false }
                 while let draft = captures.first {
                     do {
@@ -55,6 +57,7 @@ final class PChatOutbox: ObservableObject {
                         parts = next
                         captures.removeFirst()
                     } catch {
+                        captureFailed = true
                         failure = "消息尚未保存，请重试。"
                         return
                     }
@@ -145,7 +148,7 @@ final class PChatOutbox: ObservableObject {
                 disk.removeMedia(part.id)
                 await store.refresh(silent: true)
             } catch {
-                failure = "发送未完成，消息已保存在本机。"
+                if !captureFailed { failure = "发送未完成，消息已保存在本机。" }
                 return
             }
         }
@@ -155,7 +158,10 @@ final class PChatOutbox: ObservableObject {
         guard !busy else { return }
         do {
             let disk = try open(store)
-            if let first = parts.first {
+            if captureFailed, !captures.isEmpty {
+                captures.removeFirst()
+                captureFailed = false
+            } else if let first = parts.first {
                 let next = Array(parts.dropFirst())
                 try disk.write(next)
                 parts = next
@@ -172,6 +178,7 @@ final class PChatOutbox: ObservableObject {
         try disk.write([])
         parts = []
         captures = []
+        captureFailed = false
         failure = nil
         disk.cleanOrphans(keeping: [])
     }
