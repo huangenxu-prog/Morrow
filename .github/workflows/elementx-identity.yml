@@ -1,0 +1,57 @@
+name: PChat Element X identity preflight
+on:
+  push:
+    branches: [rebuild/pchat-elementx]
+    paths:
+      - '.github/workflows/elementx-identity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  variants:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [green, purple]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: element-hq/element-x-ios
+          ref: 975651ac92c16c346852f778da108dd249d991e5
+          path: upstream
+          persist-credentials: false
+          submodules: false
+      - name: Generate isolated native project
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          sudo xcode-select -s /Applications/Xcode_27.app
+          brew install xcodegen
+          python3 tools/elementx/prepare_identity.py --upstream upstream --variant ${{ matrix.variant }} --team TESTTEAM01 | tee evidence/identity.json
+          cd upstream
+          xcodegen generate
+          git diff --check
+          cp app.yml ../evidence/app.yml
+          python3 - <<'PY'
+          import json, plistlib
+          from pathlib import Path
+          r=json.loads(Path('../evidence/identity.json').read_text())
+          config=Path('ElementX.xcodeproj/project.pbxproj').read_text()
+          assert r['bundle'] in config and r['appGroup'] in config
+          for target in ('ElementX','NSE','ShareExtension'):
+              info=plistlib.loads(Path(target+'/SupportingFiles/Info.plist').read_bytes())
+              assert info['appGroupIdentifier']=='$(APP_GROUP_IDENTIFIER)'
+              assert info['keychainAccessGroupIdentifier']=='$(KEYCHAIN_ACCESS_GROUP_IDENTIFIER)'
+          print('Identity project generated; no signing or runtime claim')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ElementX-${{ matrix.variant }}-identity
+          path: evidence/
+          if-no-files-found: warn
