@@ -92,6 +92,8 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request, user, table strin
 		}
 		switch m.Kind {
 		case "text", "emoji":
+		case "audio":
+			if table != "messages" || !s.validVoice(m.Body,user) { fail(w,400,"invalid voice message"); return }
 		case "image", "video":
 			if len(m.Body) != 32 || strings.ContainsAny(m.Body, "/\\") {
 				fail(w, 400, "invalid media id")
@@ -161,11 +163,13 @@ func (s *Server) messagePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) media(w http.ResponseWriter, r *http.Request, user string) {
 	if r.Method == "POST" && r.URL.Path == "/v1/media" {
 		kind := r.URL.Query().Get("kind")
-		if kind != "image" && kind != "video" {
+		if kind != "image" && kind != "video" && kind != "audio" {
 			fail(w, 400, "kind")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 50<<20)
+		limit := int64(50 << 20)
+		if kind == "audio" { limit = maxVoiceBytes }
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		var b [16]byte
 		if _, e := rand.Read(b[:]); e != nil {
 			fail(w, 500, "random")
@@ -211,6 +215,7 @@ func (s *Server) media(w http.ResponseWriter, r *http.Request, user string) {
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if rows[0][0] == "audio" { w.Header().Set("Content-Type","audio/mp4") }
 		http.ServeFile(w, r, filepath.Join(s.dir, "media", id))
 		return
 	}
