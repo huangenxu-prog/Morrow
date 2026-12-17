@@ -48,6 +48,35 @@ final class PChatOutbox: ObservableObject {
         }
     }
 
+    // Native picker/recorder adapter. The durable journal owns the bytes
+    // before the system picker releases its temporary file.
+    func enqueueMedia(_ data: Data, kind: String, replyTo: String? = nil,
+                      duration: Double? = nil, samples: [Double]? = nil, store: Store) async -> Bool {
+        guard ["image", "video", "audio"].contains(kind), !data.isEmpty,
+              data.count <= (kind == "audio" ? 10 : 50) * 1024 * 1024,
+              !busy, captures.isEmpty else { return false }
+        if kind == "audio" {
+            guard let duration, duration.isFinite, duration > 0, duration <= 600,
+                  let samples, samples.count <= 256,
+                  samples.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) else { return false }
+        }
+        do {
+            let disk = try open(store)
+            let id = UUID().uuidString
+            try disk.stage(data, id: id)
+            let next = parts + [OutboxPart(id: id, kind: kind, replyTo: replyTo,
+                                          body: nil, duration: duration, samples: samples)]
+            do { try disk.write(next) }
+            catch { disk.removeMedia(id); throw error }
+            parts = next
+            Task { await self.resume(store) }
+            return true
+        } catch {
+            failure = "媒体尚未保存，请重试。"
+            return false
+        }
+    }
+
     func enqueue(_ draft: DraftMessage, store: Store) async {
         captures.append(draft)
         await resume(store)
