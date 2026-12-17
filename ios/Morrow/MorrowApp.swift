@@ -68,15 +68,15 @@ func keychain(_ value: Data? = nil) -> Data? {
         // A new process never needs the previous process's decrypted media files.
         let root = FileManager.default.temporaryDirectory
         if let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
-            for url in entries where url.lastPathComponent.hasPrefix("PChatMedia-") || url.lastPathComponent.hasPrefix("PChatVoice-") {
+            for url in entries where url.lastPathComponent.hasPrefix("PChatMedia-") || url.lastPathComponent.hasPrefix("PChatVoice-") || url.lastPathComponent.hasPrefix("PChatFeed-") {
                 try? FileManager.default.removeItem(at: url)
             }
         }
     }
     func configure(_ c: Credentials) { guard let data = try? JSONEncoder().encode(c) else {return}; _ = keychain(data); credentials = c }
-    func request(_ path: String, method: String = "GET", body: Data? = nil, contentType: String = "application/json") async throws -> Data {
+    func request(_ path: String, method: String = "GET", body: Data? = nil, contentType: String = "application/json", timeout: TimeInterval = 60) async throws -> Data {
         guard let c = credentials, let url = URL(string:c.endpoint.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+path),url.scheme == "https" else {throw URLError(.badURL)}
-        var r = URLRequest(url:url); r.httpMethod = method; r.setValue("Bearer \(c.token)",forHTTPHeaderField:"Authorization"); r.setValue(contentType,forHTTPHeaderField:"Content-Type"); r.httpBody = body
+        var r = URLRequest(url:url, timeoutInterval: timeout); r.httpMethod = method; r.setValue("Bearer \(c.token)",forHTTPHeaderField:"Authorization"); r.setValue(contentType,forHTTPHeaderField:"Content-Type"); r.httpBody = body
         let (data,response) = try await session.data(for:r); guard let http = response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {throw URLError(.badServerResponse)}; return data
     }
     func displayName(_ id: String) -> String {
@@ -565,6 +565,9 @@ struct MediaView: View {
     @State private var loading = false
     @State private var failed = false
     @State private var videoRequested = false
+    @State private var retry = 0
+    @State private var loadGeneration = UUID()
+
     var body: some View {
         Group {
             if let image {
@@ -575,6 +578,7 @@ struct MediaView: View {
                 Button {
                     failed = false
                     videoRequested = true
+                    retry += 1
                 } label: {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12).fill(leaf.opacity(0.65))
@@ -582,7 +586,7 @@ struct MediaView: View {
                         else {
                             VStack(spacing: 7) {
                                 Image(systemName: entry.kind == "video" ? "play.circle.fill" : "photo").font(.title)
-                                Text(failed ? "重新加载" : (entry.kind == "video" ? "播放视频" : "加载图片")).font(.caption)
+                                Text(failed ? "加载失败，点击重试" : (entry.kind == "video" ? "播放视频" : "加载图片")).font(.caption)
                             }.foregroundStyle(forest)
                         }
                     }.frame(width: compact ? nil : 220, height: compact ? 110 : 140)
@@ -590,36 +594,50 @@ struct MediaView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .task(id: videoRequested) {
+        .task(id: "\(entry.body)-\(retry)") {
             if entry.kind == "image" || videoRequested { await load() }
         }
         .onDisappear {
+            // Invalidate the previous asynchronous request before releasing files.
+            loadGeneration = UUID()
+            loading = false
             player?.pause()
             player = nil
-            image = nil
             if let file { try? FileManager.default.removeItem(at: file) }
             file = nil
             videoRequested = false
         }
     }
     private func load() async {
-        guard !loading, image == nil, player == nil else { return }
+        guard image == nil, player == nil else { return }
+        let generation = UUID()
+        loadGeneration = generation
         loading = true
-        defer { loading = false }
+        failed = false
+        defer { if loadGeneration == generation { loading = false } }
+        var staged: URL?
+        defer { if let staged { try? FileManager.default.removeItem(at: staged) } }
         do {
-            let data = try await store.request("/v1/media/\(entry.body)")
+            let data = try await store.request("/v1/media/\(entry.body)", timeout: entry.kind == "image" ? 30 : 60)
             try Task.checkCancellation()
+            guard loadGeneration == generation, !data.isEmpty, data.count <= 50 * 1024 * 1024 else { throw URLError(.cannotDecodeContentData) }
             if entry.kind == "image" {
                 guard let decoded = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
                 image = decoded
             } else {
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("PChatFeed-" + UUID().uuidString + ".mov")
+                staged = url
                 try data.write(to: url, options: [.atomic, .completeFileProtection])
+                let asset = AVURLAsset(url: url)
+                guard try await asset.load(.isPlayable) else { throw URLError(.cannotDecodeContentData) }
+                try Task.checkCancellation()
+                guard loadGeneration == generation else { return }
                 file = url
-                player = AVPlayer(url: url)
+                player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                staged = nil
             }
         } catch {
-            if !Task.isCancelled { failed = true; videoRequested = false }
+            if !Task.isCancelled, loadGeneration == generation { failed = true; videoRequested = false }
         }
     }
 }
