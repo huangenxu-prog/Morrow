@@ -157,11 +157,11 @@ private struct PendingChatDraft: Identifiable {
 }
 
 private enum PChatMenu: MessageMenuAction {
-    case copy
-    func title() -> String { "复制" }
-    func icon() -> Image { Image(systemName: "doc.on.doc") }
+    case copy, reply
+    func title() -> String { self == .copy ? "复制" : "回复" }
+    func icon() -> Image { Image(systemName: self == .copy ? "doc.on.doc" : "arrowshape.turn.up.left") }
     static func menuItems(for message: ExyteChat.Message) -> [Self] {
-        message.hasText ? [.copy] : []
+        message.hasText ? [.reply, .copy] : [.reply]
     }
 }
 
@@ -176,9 +176,42 @@ struct PChatConversation: View {
     @State private var settings = false
     @State private var confirmClear = false
     private var other: String { store.credentials?.user == "1" ? "2" : "1" }
+    private func quoteText(_ entry: Entry) -> String {
+        switch entry.kind {
+        case "image": return "图片"
+        case "video": return "视频"
+        case "audio": return "语音消息"
+        default: return String(entry.body.prefix(200))
+        }
+    }
+    private func quote(for id: String, entries: [String: Entry], parser: ISO8601DateFormatter) -> ReplyMessage? {
+        guard let target = store.replyTargets[id] else { return nil }
+        if let original = entries[target] {
+            return ReplyMessage(id: target,
+                user: ExyteChat.User(id: original.author, name: store.displayName(original.author), avatarURL: nil, isCurrentUser: original.author == store.credentials?.user),
+                createdAt: parser.date(from: original.created) ?? Date(timeIntervalSince1970: 0),
+                attributedText: AttributedString(quoteText(original)))
+        }
+        return ReplyMessage(id: target,
+            user: ExyteChat.User(id: "", name: "引用消息", avatarURL: nil, type: .system),
+            createdAt: Date(timeIntervalSince1970: 0),
+            attributedText: AttributedString("本机未保留原消息"))
+    }
+    @ViewBuilder private func quotePreview(_ message: ExyteChat.Message) -> some View {
+        if let reply = message.replyMessage {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(reply.user.name).font(.caption.weight(.semibold)).foregroundStyle(pchatGreen)
+                Text(reply.text).font(.caption).lineLimit(2).foregroundStyle(pchatMuted)
+            }
+            .frame(maxWidth: 200, alignment: .leading)
+            .padding(8)
+            .background(Color.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
     private var mapped: [ExyteChat.Message] {
         let parser = ISO8601DateFormatter()
         parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let entries = Dictionary(store.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return store.messages.map { entry in
             let mine = entry.author == store.credentials?.user
             let voice = entry.kind == "audio" ? VoiceMessagePayload.parse(entry.body) : nil
@@ -193,7 +226,8 @@ struct PChatConversation: View {
                 status: mine ? (store.readByPeer.contains(entry.id) ? .readBy([other]) : .sent) : nil,
                 createdAt: parser.date(from: entry.created) ?? Date(timeIntervalSince1970: 0),
                 attributedText: AttributedString(entry.kind == "text" || entry.kind == "emoji" ? entry.body : ""),
-                recording: recording
+                recording: recording,
+                replyMessage: quote(for: entry.id, entries: entries, parser: parser)
             )
         }
     }
@@ -211,17 +245,23 @@ struct PChatConversation: View {
                    entry.kind == "audio", params.message.recording == nil {
                     HStack {
                         if params.message.user.isCurrentUser { Spacer(minLength: 28) }
-                        if let voice = VoiceMessagePayload.parse(entry.body) {
-                            Button {
-                                Task { await store.loadVoice(voice) }
-                            } label: {
-                                Label("语音 · \(Int(voice.duration.rounded())) 秒", systemImage: "arrow.down.circle")
-                                    .padding(12)
+                        VStack(alignment: .leading, spacing: 4) {
+                            quotePreview(params.message)
+                            if let voice = VoiceMessagePayload.parse(entry.body) {
+                                Button {
+                                    Task { await store.loadVoice(voice) }
+                                } label: {
+                                    Label("语音 · \(Int(voice.duration.rounded())) 秒", systemImage: "arrow.down.circle")
+                                        .padding(12)
+                                }
+                                .task { await store.loadVoice(voice) }
+                            } else {
+                                Text("语音暂不可用").padding(12)
                             }
-                            .task { await store.loadVoice(voice) }
-                        } else {
-                            Text("语音暂不可用").padding(12)
                         }
+                        .padding(6)
+                        .background(params.message.user.isCurrentUser ? pchatBubble : Color.white, in: RoundedRectangle(cornerRadius: 12))
+                        .onLongPressGesture { params.showContextMenuClosure() }
                         if !params.message.user.isCurrentUser { Spacer(minLength: 28) }
                     }.foregroundStyle(pchatText)
                 } else if let entry = store.messages.first(where: { $0.id == params.message.id }),
@@ -230,6 +270,7 @@ struct PChatConversation: View {
                         if params.message.user.isCurrentUser { Spacer(minLength: 28) }
                         else { PChatAvatar(id: entry.author) }
                         VStack(alignment: .trailing, spacing: 4) {
+                            quotePreview(params.message)
                             MediaView(entry: entry)
                             HStack(spacing: 4) {
                                 Text(params.message.createdAt.formatted(date: .omitted, time: .shortened))
@@ -242,6 +283,7 @@ struct PChatConversation: View {
                         .padding(6)
                         .background(params.message.user.isCurrentUser ? pchatBubble : Color.white,
                                     in: RoundedRectangle(cornerRadius: 12))
+                        .onLongPressGesture { params.showContextMenuClosure() }
                         if !params.message.user.isCurrentUser { Spacer(minLength: 28) }
                     }
                     .padding(.horizontal, 10)
@@ -249,7 +291,17 @@ struct PChatConversation: View {
                     params.defaultMessageView()
                 }
             } messageMenuAction: { (action: PChatMenu, perform, message) in
-                switch action { case .copy: perform(message, .copy) }
+                switch action {
+                case .copy: perform(message, .copy)
+                case .reply:
+                    var original = message
+                    if let entry = store.messages.first(where: { $0.id == message.id }) {
+                        original.attributedText = AttributedString(quoteText(entry))
+                        original.recording = nil
+                        original.attachments = []
+                    }
+                    perform(original, .reply)
+                }
             }
             .onWillDisplayCell { message in
                 guard !message.user.isCurrentUser, chatVisible, scene == .active, !settings else { return }
@@ -391,7 +443,7 @@ struct PChatConversation: View {
                         let data = try await Task.detached { try Data(contentsOf: url) }.value
                         body = try await store.uploadChatData(data, kind: kind)
                     }
-                    current.prepared = Entry(id: current.partIDs[i], author: "", kind: kind, body: body, created: "")
+                    current.prepared = Entry(id: current.partIDs[i], author: "", kind: kind, body: body, created: "", replyTo: current.draft.replyMessage?.id)
                     pending[0] = current
                 }
                 guard let entry = current.prepared else { throw URLError(.cannotParseResponse) }
