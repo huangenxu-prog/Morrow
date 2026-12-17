@@ -25,10 +25,10 @@ python3 smoke_test.py
 `MORROW_DATA=/opt/morrow/data ./morrow import-cities history.json`
 
 ## iOS 工程
-macOS 安装 Xcode 与 XcodeGen 后，在 ios 目录依次执行 `bash prepare-assets.sh`、`xcodegen generate`，打开生成的 Morrow.xcodeproj，配置两台设备的签名及独立 Bundle ID。当前源码仅通过 Swift 语法解析，未通过 Xcode 类型检查、模拟器或真机测试，未生成 IPA。
+macOS 安装 Xcode 与 XcodeGen 后，在 ios 目录依次执行 `bash prepare-assets.sh`、`xcodegen generate`，打开生成的 Morrow.xcodeproj，配置两台设备的签名及独立 Bundle ID。已通过无签名 iOS Simulator SDK 编译（Actions #2、#3），未执行模拟器交互或真机验收，未生成 IPA。
 
 ## 下一阶段必须完成（非新增业务范围）
-1. WebSocket 实时收发、消息发送失败重试与持久队列、分页与断线补同步、本地清除/恢复边界可靠性；当前前台每5秒轮询，未接入 APNs。
+1. WebSocket 实时收发、消息发送失败重试与持久队列、分页与断线补同步、本地清除/恢复边界可靠性；前台 WebSocket 已接入，未接入 APNs。
 2. APNs 离线推送、iOS 签名及两台真机验收。
 3. 日常完善为朋友圈（文字+多图/视频、点赞和评论），当前仅单条文字或媒体动态。
 4. 城市行政区统一、地图呈现实机验收、重复到访及授权状态处理、自动定位策略。
@@ -37,7 +37,12 @@ macOS 安装 Xcode 与 XcodeGen 后，在 ios 目录依次执行 `bash prepare-a
 本版本为初始研发基线，不是生产交付版本。
 
 ## 已选定的应用图标
-方案 D（奶白聊天气泡、青绿色远山）。资源从认可的设计板提取，去除外部背景、延展圆角内的颜色为不透明方形；iOS 自行裁切系统圆角。`ios/Design/AppIcon-D.jpg` 是压缩后的 256px 来源，`ios/prepare-assets.sh` 在 macOS 生成 1024px PNG，非原生 1024px 绘制。GitHub Actions 构建前执行该步骤。上一轮服务端 CI 通过，iOS 任务被取消，尚无编译成功证据。
+方案 D（奶白聊天气泡、青绿色远山）。资源从认可的设计板提取，去除外部背景、延展圆角内的颜色为不透明方形；iOS 自行裁切系统圆角。`ios/Design/AppIcon-D.jpg` 是压缩后的 256px 来源，`ios/prepare-assets.sh` 在 macOS 生成 1024px PNG，非原生 1024px 绘制。GitHub Actions 构建前执行该步骤。图标资源已通过 Actions #2、#3 的 iOS 构建步骤。
 
 ## 0.2 实时同步阶段
-上一轮 4eb6651 的服务端 smoke test 与 iOS unsigned simulator build 均成功（Actions #2）。本轮实现经过 Bearer 鉴权的 `/v1/events` WebSocket，服务端在 SQLite 写入成功后发同步信号；iOS 前台连接、重连时读取服务端状态，后台停止连接。消息仍用 HTTP 幂等写入，进程内同一内容重试复用 ID。新增双设备 WebSocket、鉴权和事件合并测试，CI 验证待完成。生产 HTTPS 反代需支持 Upgrade/Connection 与大于 65 秒的空闲超时。历史查询仍限 200 条、持久发送队列和 APNs 未完成；未部署。
+上一轮 4eb6651 的服务端 smoke test 与 iOS unsigned simulator build 均成功（Actions #2）。本轮实现经过 Bearer 鉴权的 `/v1/events` WebSocket，服务端在 SQLite 写入成功后发同步信号；iOS 前台连接、重连时读取服务端状态，后台停止连接。消息仍用 HTTP 幂等写入，进程内同一内容重试复用 ID。新增双设备 WebSocket、鉴权和事件合并测试，Actions #3 已通过服务端及 iOS 无签名构建。生产 HTTPS 反代需支持 Upgrade/Connection 与大于 65 秒的空闲超时。历史查询仍限 200 条、持久发送队列和 APNs 未完成；未部署。
+
+## 0.3 历史记录增量同步与离线清除
+- `/v1/messages?after=序号` 按 SQLite seq 升序返回最多200条及 next/more，旧版无参数接口保持兼容。iOS 初次加载逐页读取、此后只增量拉取；重连补齐，不受原有200条截断影响。历史目前保存在内存，未实现长期本地分页缓存，首次打开大量历史时仍可能较慢。
+- 一键清除不依赖网络：持久保存已同步最高序号作为本机边界，清空本机视图及待重试文字槽，不调用远端删除。未同步到的消息在重连后仍会收到；另一台设备记录不变。主动恢复从序号0重新拉取。旧版本时间边界仍兼容。卸载重装可能丢失本地边界。
+- 新增跨200条、增量与清除游标的服务端回归测试。本轮客户端离线清除与恢复的实际交互、媒体临时文件清理仍需真机验收；APNs 和持久发送队列未实现。
