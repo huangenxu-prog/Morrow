@@ -57,3 +57,25 @@ jobs:
           path: ios/build/dist-test/
           if-no-files-found: error
           retention-days: 7
+      - name: Package green MessageKit test IPA
+        if: github.ref == 'refs/heads/rebuild/pchat-messagekit'
+        run: bash build-unsigned-ipa.sh
+        working-directory: ios
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/rebuild/pchat-messagekit'
+        with:
+          name: PChat-MessageKit-Green-test-unsigned-IPA
+          path: ios/build/dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Package purple MessageKit test IPA
+        if: github.ref == 'refs/heads/rebuild/pchat-messagekit'
+        run: bash build-unsigned-ipa.sh --test-copy
+        working-directory: ios
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/rebuild/pchat-messagekit'
+        with:
+          name: PChat-MessageKit-Purple-test-unsigned-IPA
+          path: ios/build/dist-test/
+          if-no-files-found: error
+          retention-days: 7
