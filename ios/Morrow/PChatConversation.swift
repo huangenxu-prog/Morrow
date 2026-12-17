@@ -8,6 +8,10 @@ struct PersonProfile: Codable, Identifiable, Equatable {
     let name: String
     let avatar: String
 }
+struct PrivateChatMedia {
+    let full: URL
+    let thumbnail: URL
+}
 struct VoiceMessagePayload: Codable {
     let media: String
     let duration: Double
@@ -226,6 +230,10 @@ struct PChatConversation: View {
                 status: mine ? (store.readByPeer.contains(entry.id) ? .readBy([other]) : .sent) : nil,
                 createdAt: parser.date(from: entry.created) ?? Date(timeIntervalSince1970: 0),
                 attributedText: AttributedString(entry.kind == "text" || entry.kind == "emoji" ? entry.body : ""),
+                attachments: store.chatMedia[entry.body].map { media in
+                    [Attachment(id: entry.id, thumbnail: media.thumbnail, full: media.full,
+                                type: entry.kind == "video" ? .video : .image)]
+                } ?? [],
                 recording: recording,
                 replyMessage: quote(for: entry.id, entries: entries, parser: parser)
             )
@@ -265,13 +273,20 @@ struct PChatConversation: View {
                         if !params.message.user.isCurrentUser { Spacer(minLength: 28) }
                     }.foregroundStyle(pchatText)
                 } else if let entry = store.messages.first(where: { $0.id == params.message.id }),
-                   entry.kind == "image" || entry.kind == "video" {
+                   (entry.kind == "image" || entry.kind == "video"), params.message.attachments.isEmpty {
                     HStack(alignment: .top, spacing: 8) {
                         if params.message.user.isCurrentUser { Spacer(minLength: 28) }
                         else { PChatAvatar(id: entry.author) }
                         VStack(alignment: .trailing, spacing: 4) {
                             quotePreview(params.message)
-                            MediaView(entry: entry)
+                            Button {
+                                Task { await store.loadChatMedia(entry) }
+                            } label: {
+                                Label(entry.kind == "video" ? "加载视频" : "加载图片",
+                                      systemImage: entry.kind == "video" ? "play.rectangle" : "photo")
+                                    .frame(width: 180, height: 105)
+                            }
+                            .task { await store.loadChatMedia(entry) }
                             HStack(spacing: 4) {
                                 Text(params.message.createdAt.formatted(date: .omitted, time: .shortened))
                                 if params.message.user.isCurrentUser {
