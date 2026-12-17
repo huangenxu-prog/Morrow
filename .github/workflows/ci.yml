@@ -24,6 +24,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Outbox persistence regression
+        run: swiftc ios/Morrow/OutboxJournal.swift ios/Tests/OutboxJournalTests.swift -o /tmp/pchat-outbox-test && /tmp/pchat-outbox-test
       - run: brew install xcodegen
       - run: bash prepare-assets.sh
         working-directory: ios
