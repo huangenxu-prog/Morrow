@@ -34,9 +34,10 @@ func keychain(_ value: Data? = nil) -> Data? {
     @Published private(set) var voiceFiles: [String: URL] = [:]
     @Published private(set) var chatMedia: [String: PrivateChatMedia] = [:]
     private var loadingChatMedia: Set<String> = []
-    private let chatMediaDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatMedia-" + UUID().uuidString, isDirectory: true)
+    private var chatMediaDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatMedia-" + UUID().uuidString, isDirectory: true)
     private var loadingVoice: Set<String> = []
-    private let voiceDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatVoice-" + UUID().uuidString, isDirectory: true)
+    private var voiceDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatVoice-" + UUID().uuidString, isDirectory: true)
+    @Published private(set) var historyEpoch = 0
     @Published private(set) var readByPeer: Set<String> = []
     @Published private(set) var replyTargets: [String: String] = [:]
     private var readByMe: Set<String> = []
@@ -57,6 +58,15 @@ func keychain(_ value: Data? = nil) -> Data? {
     }
     private var cutoff: String { get { UserDefaults.standard.string(forKey:"messageCutoff") ?? "" } set { UserDefaults.standard.set(newValue,forKey:"messageCutoff") } }
     private let session = URLSession(configuration:.ephemeral)
+    init() {
+        // A new process never needs the previous process's decrypted media files.
+        let root = FileManager.default.temporaryDirectory
+        if let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+            for url in entries where url.lastPathComponent.hasPrefix("PChatMedia-") || url.lastPathComponent.hasPrefix("PChatVoice-") {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
     func configure(_ c: Credentials) { guard let data = try? JSONEncoder().encode(c) else {return}; _ = keychain(data); credentials = c }
     func request(_ path: String, method: String = "GET", body: Data? = nil, contentType: String = "application/json") async throws -> Data {
         guard let c = credentials, let url = URL(string:c.endpoint.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+path),url.scheme == "https" else {throw URLError(.badURL)}
@@ -104,11 +114,12 @@ func keychain(_ value: Data? = nil) -> Data? {
               chatMedia[id] == nil, loadingChatMedia.insert(id).inserted else { return }
         defer { loadingChatMedia.remove(id) }
         let g = generation
+        let directory = chatMediaDirectory
         var files: [URL] = []
         do {
             let data = try await request("/v1/media/\(id)")
             guard !data.isEmpty, data.count <= 50 * 1024 * 1024, !Task.isCancelled, g == generation else { return }
-            try FileManager.default.createDirectory(at: chatMediaDirectory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let ext: String
             if entry.kind == "image" {
                 guard UIImage(data: data) != nil else { throw URLError(.cannotDecodeContentData) }
@@ -117,7 +128,7 @@ func keychain(_ value: Data? = nil) -> Data? {
             } else {
                 ext = "mov"
             }
-            let full = chatMediaDirectory.appendingPathComponent(id + "." + ext)
+            let full = directory.appendingPathComponent(id + "." + ext)
             try data.write(to: full, options: [.atomic, .completeFileProtection])
             files.append(full)
             var thumbnail = full
@@ -131,7 +142,7 @@ func keychain(_ value: Data? = nil) -> Data? {
                     throw URLError(.cannotDecodeContentData)
                 }
                 guard !Task.isCancelled, g == generation else { throw CancellationError() }
-                thumbnail = chatMediaDirectory.appendingPathComponent(id + "-thumb.jpg")
+                thumbnail = directory.appendingPathComponent(id + "-thumb.jpg")
                 try jpeg.write(to: thumbnail, options: [.atomic, .completeFileProtection])
                 files.append(thumbnail)
             }
@@ -145,18 +156,27 @@ func keychain(_ value: Data? = nil) -> Data? {
         guard voiceFiles[payload.media] == nil, loadingVoice.insert(payload.media).inserted else { return }
         defer { loadingVoice.remove(payload.media) }
         let g = generation
+        let directory = voiceDirectory
         do {
             let data = try await request("/v1/media/\(payload.media)")
-            guard data.count <= 10 * 1024 * 1024, !Task.isCancelled, g == generation else { return }
-            try FileManager.default.createDirectory(at: voiceDirectory, withIntermediateDirectories: true)
-            let file = voiceDirectory.appendingPathComponent(payload.media + ".m4a")
+            guard !data.isEmpty, data.count <= 10 * 1024 * 1024, !Task.isCancelled, g == generation else { return }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent(payload.media + ".m4a")
             try data.write(to: file, options: [.atomic, .completeFileProtection])
             voiceFiles[payload.media] = file
         } catch { /* the message offers an explicit retry */ }
     }
     private func clearVoiceCache() {
+        let old = voiceDirectory
         voiceFiles = [:]
-        try? FileManager.default.removeItem(at: voiceDirectory)
+        voiceDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatVoice-" + UUID().uuidString, isDirectory: true)
+        try? FileManager.default.removeItem(at: old)
+    }
+    private func clearChatMediaCache() {
+        let old = chatMediaDirectory
+        chatMedia = [:]
+        chatMediaDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatMedia-" + UUID().uuidString, isDirectory: true)
+        try? FileManager.default.removeItem(at: old)
     }
     private struct ReplyRelation: Codable {
         let id: String
@@ -205,15 +225,20 @@ func keychain(_ value: Data? = nil) -> Data? {
         do {
             var next = max(messageCursor, clearSequence)
             var staged = messages
+            var seen = Set(staged.map(\.id))
             repeat {
                 let page = try JSONDecoder().decode(MessagePage.self, from: await request("/v1/messages?after=\(next)"))
                 guard !Task.isCancelled, g == generation else { return }
                 guard page.next >= next, !page.more || page.next > next else { throw URLError(.cannotParseResponse) }
-                staged.append(contentsOf: page.items.filter { $0.created > cutoff })
+                for item in page.items where item.created > cutoff {
+                    if seen.insert(item.id).inserted { staged.append(item) }
+                }
                 next = page.next
                 if !page.more { break }
             } while !Task.isCancelled
-            guard !Task.isCancelled, g == generation, serial > appliedSerial else { return }
+            // A newer request can finish with an older server snapshot. Never
+            // replace already committed history or move the cursor backwards.
+            guard !Task.isCancelled, g == generation, serial > appliedSerial, next >= messageCursor else { return }
             appliedSerial = serial
             messages = staged
             messageCursor = next
@@ -308,6 +333,7 @@ func keychain(_ value: Data? = nil) -> Data? {
     }
     func clear() async {
         generation += 1
+        historyEpoch += 1
         // Clear the already-synced history even offline. Unseen server messages
         // beyond this cursor can arrive at the next sync. Never delete remote data.
         let boundary = max(clearSequence, max(messageCursor, lastKnownSequence))
@@ -316,8 +342,7 @@ func keychain(_ value: Data? = nil) -> Data? {
         pendingText.removeValue(forKey: false)
         messages = []
         clearVoiceCache()
-        chatMedia = [:]
-        try? FileManager.default.removeItem(at: chatMediaDirectory)
+        clearChatMediaCache()
         replyTargets = [:]
         URLCache.shared.removeAllCachedResponses()
     }
