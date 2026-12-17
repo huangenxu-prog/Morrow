@@ -10,6 +10,10 @@ on:
         description: 'Actual Apple App Identifier Prefix; blank uses repository variable or synthetic compile-only identity'
         type: string
         required: false
+      standalone:
+        description: 'App-only sideload test (no shared extensions or APNs)'
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -26,6 +30,7 @@ jobs:
     env:
       PCHAT_PREFIX: ${{ inputs.app_identifier_prefix || vars.PCHAT_APP_IDENTIFIER_PREFIX || 'TESTTEAM01' }}
       PCHAT_VARIANT: ${{ matrix.variant }}
+      PCHAT_STANDALONE: ${{ github.event_name == 'push' || inputs.standalone }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,6 +59,9 @@ jobs:
           mkdir -p evidence dist
           python3 tools/deltachat/prepare_variant.py --upstream upstream --variant "$PCHAT_VARIANT" --app-identifier-prefix "$PCHAT_PREFIX" --icon-renderer ios/Design/RenderPChatIcon.swift | tee evidence/identity.json
           python3 tools/deltachat/prepare_private_ui.py --upstream upstream | tee evidence/private-ui.txt
+          if [[ "$PCHAT_STANDALONE" == true ]]; then
+            python3 tools/deltachat/prepare_standalone.py --upstream upstream | tee evidence/standalone.txt
+          fi
           cd upstream
           python3 - <<'PY'
           from pathlib import Path
@@ -79,7 +87,7 @@ jobs:
         working-directory: upstream
         run: |
           set -euo pipefail
-          xcodebuild -workspace deltachat-ios.xcworkspace -scheme deltachat-ios -configuration Release -destination 'generic/platform=iOS' -derivedDataPath ../build-device ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee ../evidence/build.log
+          xcodebuild -workspace deltachat-ios.xcworkspace -scheme deltachat-ios -configuration Release -destination 'generic/platform=iOS' -derivedDataPath ../build-device ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build 2>&1 | tee ../evidence/build.log
       - name: Verify and package unsigned candidate with extension metadata
         run: |
           set -euo pipefail
@@ -108,7 +116,11 @@ jobs:
               extensions.append({'id':data['CFBundleIdentifier'],'point':data.get('NSExtension',{}).get('NSExtensionPointIdentifier')})
           assert any(e['point']=='com.apple.usernotifications.service' for e in extensions),'Notification service extension missing'
           assert any(e['point']=='com.apple.share-services' for e in extensions),'Share extension missing'
-          report={**r,'architecture':arch,'extensions':extensions,'syntheticPrefix':os.environ['PCHAT_PREFIX']=='TESTTEAM01','sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'runtimeVerified':False}
+          report={**r,'architecture':arch,'extensions':extensions,'syntheticPrefix':os.environ['PCHAT_PREFIX']=='TESTTEAM01','sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'runtimeVerified':False,'standalone':os.environ['PCHAT_STANDALONE']=='true'}
+          if report['standalone']:
+              report['extensions']=[]
+              report['pushConfigured']=False
+              report['storage']='app-local'
           Path('dist/BUILD.json').write_text(json.dumps(report,indent=2)+'\n')
           Path('evidence/app-path.txt').write_text(str(app)+'\n')
           PY
@@ -117,10 +129,18 @@ jobs:
           trap 'rm -rf "$stage"' EXIT
           mkdir "$stage/Payload" dist/signing-entitlements
           ditto "$app" "$stage/Payload/PChat.app"
-          for f in deltachat-ios/deltachat-ios.entitlements DcShare/DcShare.entitlements DcNotificationService/DcNotificationService.entitlements DcAppClip/DcAppClip.entitlements; do
-            cp "upstream/$f" dist/signing-entitlements/
-          done
-          if [[ "$PCHAT_PREFIX" == TESTTEAM01 ]]; then
+          if [[ "$PCHAT_STANDALONE" == true ]]; then
+            rm -rf "$stage/Payload/PChat.app/PlugIns" "$stage/Payload/PChat.app/AppClips" "$stage/Payload/PChat.app/Watch"
+            cp upstream/deltachat-ios/deltachat-ios.entitlements dist/signing-entitlements/
+            name="PChat-$PCHAT_VARIANT-standalone-unsigned.ipa"
+          else
+            for f in deltachat-ios/deltachat-ios.entitlements DcShare/DcShare.entitlements DcNotificationService/DcNotificationService.entitlements DcAppClip/DcAppClip.entitlements; do
+              cp "upstream/$f" dist/signing-entitlements/
+            done
+          fi
+          if [[ "$PCHAT_STANDALONE" == true ]]; then
+            :
+          elif [[ "$PCHAT_PREFIX" == TESTTEAM01 ]]; then
             name="PChat-$PCHAT_VARIANT-compile-only-unsigned.ipa"
           else
             name="PChat-$PCHAT_VARIANT-unsigned.ipa"
@@ -129,6 +149,16 @@ jobs:
           (cd "$stage" && ditto -c -k --keepParent Payload "$output")
           unzip -tq "$output"
           (cd dist && shasum -a 256 "$name" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+      - name: Archive matching crash symbols
+        if: success()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/symbols
+          for f in build-device/Build/Products/Release-iphoneos/*.dSYM; do
+            [[ -d "$f" ]] || continue
+            ditto "$f" "evidence/symbols/$(basename "$f")"
+            dwarfdump --uuid "$f" >> evidence/symbol-uuids.txt
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
