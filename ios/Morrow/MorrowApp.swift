@@ -8,9 +8,9 @@ import CoreLocation
 import AVKit
 import UniformTypeIdentifiers
 
-private let ink = Color(red: 83/255, green: 107/255, blue: 86/255)
-private let paper = Color(red: 245/255, green: 247/255, blue: 242/255)
-private let leaf = Color(red: 216/255, green: 229/255, blue: 214/255)
+private let ink = Color(red: 0.027, green: 0.478, blue: 0.333)
+private let paper = Color.white
+private let leaf = Color(red: 0.851, green: 0.992, blue: 0.827)
 struct Entry: Codable, Identifiable { var id: String; var author: String; var kind: String; var body: String; var created: String; var replyTo: String? = nil }
 struct FeedMedia: Codable, Identifiable { var id: String; var kind: String }
 struct FeedComment: Codable, Identifiable { var id: String; var author: String; var text: String; var created: String }
@@ -417,7 +417,7 @@ func keychain(_ value: Data? = nil) -> Data? {
 struct Root: View {
     @EnvironmentObject var push: PushDelegate
     @EnvironmentObject var store:Store; @Environment(\.scenePhase) var scene; @State private var tab=0; @StateObject private var locator=Locator(); @AppStorage("cityEnabled") private var cityEnabled=false
-    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{PChatConversation()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints().environmentObject(locator)}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; await store.liveSync()}
+    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{PChatConversation()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"circle.dashed")}.tag(1); NavigationStack{Footprints().environmentObject(locator)}.tabItem{Label("时光",systemImage:"map")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; await store.liveSync()}
         .task(id: "city-\(scene)-\(store.credentials?.user ?? "")-\(cityEnabled)") {
             guard scene == .active, store.credentials != nil else { locator.stop(); return }
             locator.onCity = { city in
@@ -459,18 +459,18 @@ struct Root: View {
 }
 struct Setup: View { @EnvironmentObject var store:Store; @State var endpoint=""; @State var token=""; @State var user="1"; var body:some View { Form {Section("PChat") {Text("仅首次设备配置，不开放注册。") ; TextField("HTTPS 服务地址",text:$endpoint).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField("设备访问密钥",text:$token); Picker("设备",selection:$user){Text("我的设备").tag("1");Text("她的设备").tag("2")}; Button("进入 PChat"){store.configure(Credentials(endpoint:endpoint,token:token,user:user));Task{await store.refresh()}}.disabled(!endpoint.hasPrefix("https://") || token.count<32)}}.scrollContentBackground(.hidden).background(paper)} }
 // MARK: - Approved visual system
-private let warmPaper = Color(red: 249/255, green: 247/255, blue: 241/255)
-private let forest = Color(red: 58/255, green: 79/255, blue: 61/255)
-private let sage = Color(red: 108/255, green: 132/255, blue: 105/255)
-private let gold = Color(red: 246/255, green: 215/255, blue: 143/255)
-private let quiet = Color(red: 111/255, green: 119/255, blue: 108/255)
+private let warmPaper = Color(red: 0.965, green: 0.969, blue: 0.973)
+private let forest = Color(red: 0.067, green: 0.106, blue: 0.129)
+private let sage = Color(red: 0.145, green: 0.827, blue: 0.4)
+private let gold = Color(red: 0.145, green: 0.827, blue: 0.4)
+private let quiet = Color(red: 0.4, green: 0.467, blue: 0.506)
 
 private struct PageHeading: View {
     let title: String
     let subtitle: String
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.system(size: 32, weight: .semibold, design: .serif)).foregroundStyle(forest)
+            Text(title).font(.system(size: 32, weight: .bold)).foregroundStyle(forest)
             if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(quiet) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -685,17 +685,17 @@ struct Daily: View {
     private var validDraft: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty }
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top) {
-                    PageHeading(title: "日常", subtitle: "只属于我们的日常")
+            LazyVStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center) {
+                    PageHeading(title: "日常", subtitle: "")
                     Button { editing = true } label: {
-                        Label("记录", systemImage: "plus").font(.subheadline.weight(.medium))
+                        Label("记录", systemImage: "plus").font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 14).frame(height: 38)
-                            .background(leaf, in: Capsule())
-                    }.buttonStyle(.plain).foregroundStyle(forest)
-                }.padding(.bottom, 4)
+                            .background(sage, in: Capsule())
+                    }.buttonStyle(.plain).foregroundStyle(.white)
+                }.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 20)
                 if store.posts.isEmpty {
-                    Text("把今天的小事，留在这里。").font(.subheadline).foregroundStyle(quiet)
+                    Text("还没有日常动态").font(.subheadline).foregroundStyle(quiet)
                         .frame(maxWidth: .infinity).padding(.vertical, 42)
                 }
                 ForEach(store.posts.reversed()) { post in
@@ -728,6 +728,7 @@ struct Daily: View {
                                 Task { await store.setLike(post); interactionBusy = false }
                             } label: {
                                 Label(post.likes.isEmpty ? "赞" : String(post.likes.count), systemImage: liked ? "heart.fill" : "heart")
+                                    .foregroundStyle(liked ? ink : quiet)
                             }.disabled(interactionBusy)
                             Button {
                                 if commentPost?.id != post.id { commentText = ""; commentID = UUID().uuidString }
@@ -735,22 +736,23 @@ struct Daily: View {
                             } label: {
                                 Label(post.comments.isEmpty ? "评论" : String(post.comments.count), systemImage: "bubble")
                             }
-                        }.font(.subheadline).foregroundStyle(forest).buttonStyle(.plain)
+                        }.font(.subheadline).foregroundStyle(ink).buttonStyle(.plain)
                         if !post.comments.isEmpty {
                             VStack(alignment: .leading, spacing: 7) {
                                 ForEach(post.comments) { comment in
                                     Text(store.displayName(comment.author) + "：" + comment.text).foregroundStyle(.primary)
                                 }
                             }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(10).background(leaf.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+                                .padding(10).background(warmPaper, in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
-                    .padding(15)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 19))
+                    .padding(.horizontal, 16).padding(.vertical, 16)
+                    .background(.white)
+                    Divider().padding(.leading, 16)
                 }
-            }.padding(16)
+            }
         }
-        .background(warmPaper)
+        .background(.white)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $editing) {
             NavigationStack {
@@ -862,7 +864,7 @@ struct Footprints: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("我们一起去过").font(.subheadline).foregroundStyle(quiet)
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(store.cities.count.formatted()).font(.system(size: 38, weight: .medium, design: .serif)).foregroundStyle(forest)
+                            Text(store.cities.count.formatted()).font(.system(size: 38, weight: .bold)).foregroundStyle(ink)
                             Text("个城市").font(.subheadline).foregroundStyle(forest)
                         }
                     }
@@ -875,7 +877,7 @@ struct Footprints: View {
                                 HStack(spacing: 12) {
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 12).fill(leaf).frame(width: 48, height: 48)
-                                        Image(systemName: "mappin").foregroundStyle(forest)
+                                        Image(systemName: "mappin").foregroundStyle(ink)
                                     }
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(c.name).font(.body.weight(.medium)).foregroundStyle(forest)
@@ -889,11 +891,12 @@ struct Footprints: View {
                         }
                     }.background(.white, in: RoundedRectangle(cornerRadius: 19))
                 } else {
-                    Text("第一座共同城市，等你们点亮。").font(.subheadline).foregroundStyle(quiet).frame(maxWidth: .infinity).padding(.vertical, 16)
+                    Text("还没有共同城市足迹").font(.subheadline).foregroundStyle(quiet).frame(maxWidth: .infinity).padding(.vertical, 16)
                 }
                 Toggle("授权同城点亮", isOn: $cityEnabled).tint(sage)
+                    .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 12))
                 if cityEnabled {
-                    Button("更新当前城市") { locator.locate() }.font(.footnote).foregroundStyle(forest)
+                    Button("更新当前城市") { locator.locate() }.font(.subheadline.weight(.medium)).foregroundStyle(ink)
                 }
             }.padding(16)
         }
