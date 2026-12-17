@@ -10,6 +10,7 @@ private let ink = Color(red: 83/255, green: 107/255, blue: 86/255)
 private let paper = Color(red: 245/255, green: 247/255, blue: 242/255)
 private let leaf = Color(red: 216/255, green: 229/255, blue: 214/255)
 struct Entry: Codable, Identifiable { var id: String; var author: String; var kind: String; var body: String; var created: String }
+struct MessagePage: Codable { var items: [Entry]; var next: Int64; var more: Bool }
 struct City: Codable, Identifiable { var id: String; var name: String; var first: String; var source: String }
 struct Credentials: Codable { var endpoint: String; var token: String; var user: String }
 func keychain(_ value: Data? = nil) -> Data? {
@@ -25,6 +26,16 @@ func keychain(_ value: Data? = nil) -> Data? {
     private var refreshSerial = 0
     private var appliedSerial = 0
     private var pendingText: [Bool: Entry] = [:]
+    // The cursor is an immutable server sequence. It is independent of local clock skew.
+    private var messageCursor: Int64 = 0
+    private var clearSequence: Int64 {
+        get { Int64(UserDefaults.standard.string(forKey: "messageClearSequence") ?? "") ?? 0 }
+        set { UserDefaults.standard.set(String(newValue), forKey: "messageClearSequence") }
+    }
+    private var lastKnownSequence: Int64 {
+        get { Int64(UserDefaults.standard.string(forKey: "messageLastKnownSequence") ?? "") ?? 0 }
+        set { UserDefaults.standard.set(String(newValue), forKey: "messageLastKnownSequence") }
+    }
     private var cutoff: String { get { UserDefaults.standard.string(forKey:"messageCutoff") ?? "" } set { UserDefaults.standard.set(newValue,forKey:"messageCutoff") } }
     private let session = URLSession(configuration:.ephemeral)
     func configure(_ c: Credentials) { guard let data = try? JSONEncoder().encode(c) else {return}; _ = keychain(data); credentials = c }
@@ -39,12 +50,23 @@ func keychain(_ value: Data? = nil) -> Data? {
         refreshSerial += 1
         let serial = refreshSerial
         do {
-            let m = try JSONDecoder().decode([Entry].self, from: await request("/v1/messages"))
+            var next = max(messageCursor, clearSequence)
+            var staged = messages
+            repeat {
+                let page = try JSONDecoder().decode(MessagePage.self, from: await request("/v1/messages?after=\(next)"))
+                guard !Task.isCancelled, g == generation else { return }
+                guard page.next >= next, !page.more || page.next > next else { throw URLError(.cannotParseResponse) }
+                staged.append(contentsOf: page.items.filter { $0.created > cutoff })
+                next = page.next
+                if !page.more { break }
+            } while !Task.isCancelled
             let p = try JSONDecoder().decode([Entry].self, from: await request("/v1/posts"))
             let c = try JSONDecoder().decode([City].self, from: await request("/v1/cities"))
             guard !Task.isCancelled, g == generation, serial > appliedSerial else { return }
             appliedSerial = serial
-            messages = m.filter { $0.created > cutoff }
+            messages = staged
+            messageCursor = next
+            lastKnownSequence = max(lastKnownSequence, next)
             posts = p
             cities = c
         } catch {
@@ -99,8 +121,25 @@ func keychain(_ value: Data? = nil) -> Data? {
         } catch { self.error = "发送失败，请重试。"; return false }
     }
     func upload(_ item:PhotosPickerItem, post:Bool) async { guard !busy else {return}; busy = true; defer {busy = false}; do { guard let data = try await item.loadTransferable(type:Data.self), data.count <= 50*1024*1024 else {self.error = "文件读取失败或超过50 MB";return}; let kind = item.supportedContentTypes.contains(where:{$0.conforms(to:.movie)}) ? "video":"image"; let reply = try JSONDecoder().decode([String:String].self,from:await request("/v1/media?kind=\(kind)",method:"POST",body:data,contentType:"application/octet-stream")); guard let id = reply["id"] else {throw URLError(.cannotParseResponse)}; let e = Entry(id:UUID().uuidString,author:"",kind:kind,body:id,created:""); _ = try await request(post ? "/v1/posts":"/v1/messages",method:"POST",body:JSONEncoder().encode(e)); await refresh() } catch {self.error = "媒体发送失败。"} }
-    func clear() async { do { let clock = try JSONDecoder().decode([String:String].self,from:await request("/v1/clock")); guard let stamp = clock["now"] else {throw URLError(.cannotParseResponse)}; generation += 1; cutoff = stamp; messages = []; URLCache.shared.removeAllCachedResponses() } catch {self.error = "无法确认清除时间，请联网重试。"} }
-    func restore() async { generation += 1; cutoff = ""; await refresh() }
+    func clear() async {
+        generation += 1
+        // Clear the already-synced history even offline. Unseen server messages
+        // beyond this cursor can arrive at the next sync. Never delete remote data.
+        let boundary = max(clearSequence, max(messageCursor, lastKnownSequence))
+        clearSequence = boundary
+        messageCursor = boundary
+        pendingText.removeValue(forKey: false)
+        messages = []
+        URLCache.shared.removeAllCachedResponses()
+    }
+    func restore() async {
+        generation += 1
+        cutoff = ""
+        clearSequence = 0
+        messageCursor = 0
+        messages = []
+        await refresh()
+    }
     func report(_ c:City) async { do { _ = try await request("/v1/presence",method:"POST",body:JSONEncoder().encode(c)); await refresh() } catch {self.error = "城市同步失败。"} }
 }
 @MainActor final class Locator: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -284,7 +323,7 @@ struct Chat: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { settings = false } } }
                 .confirmationDialog("清除本机聊天记录？", isPresented: $confirm, titleVisibility: .visible) {
                     Button("清除", role: .destructive) { Task { await store.clear() } }
-                } message: { Text("服务器保留历史记录，之后只显示新消息。") }
+                } message: { Text("服务器保留历史记录。本机清除已同步消息，尚未同步的消息将在联网后接收。") }
             }
         }
         .onChange(of: photo) { _, selected in
