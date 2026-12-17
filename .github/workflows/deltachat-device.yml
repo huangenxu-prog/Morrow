@@ -19,18 +19,13 @@ permissions:
   contents: read
 concurrency:
   group: deltachat-device-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   device:
     runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [green, purple]
+    timeout-minutes: 120
     env:
       PCHAT_PREFIX: ${{ inputs.app_identifier_prefix || vars.PCHAT_APP_IDENTIFIER_PREFIX || 'TESTTEAM01' }}
-      PCHAT_VARIANT: ${{ matrix.variant }}
       PCHAT_STANDALONE: ${{ github.event_name == 'push' || inputs.standalone }}
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +38,14 @@ jobs:
           path: upstream
           submodules: recursive
           persist-credentials: false
+      - name: Cache pinned Rust dependency downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-${{ runner.arch }}-pchat-delta-rust-889c4b1-v1
       - name: Configure pinned native toolchain
         working-directory: upstream
         run: |
@@ -54,7 +57,9 @@ jobs:
           cargo install cargo-lipo --version 3.3.1 --locked
           gem install --user-install cocoapods --version 1.16.2 --no-document
           echo "$(ruby -e 'print Gem.user_dir')/bin" >> "$GITHUB_PATH"
-      - name: Prepare isolated app before dependency resolution
+      - name: Select green identity
+        run: echo "PCHAT_VARIANT=green" >> "$GITHUB_ENV"
+      - name: green — Prepare isolated app before dependency resolution
         run: |
           set -euo pipefail
           mkdir -p evidence dist
@@ -77,19 +82,19 @@ jobs:
           git diff --check
           git diff --stat | tee ../evidence/patch-stat.txt
           git submodule status --recursive | tee ../evidence/submodules.txt
-      - name: Install locked CocoaPods
+      - name: green — Install locked CocoaPods
         working-directory: upstream
         run: |
           set -euo pipefail
           test "$(pod _1.16.2_ --version)" = 1.16.2
           pod _1.16.2_ install --deployment
           git diff --exit-code -- Podfile.lock
-      - name: Compile complete unsigned arm64 device app
+      - name: green — Compile complete unsigned arm64 device app
         working-directory: upstream
         run: |
           set -euo pipefail
           xcodebuild -workspace deltachat-ios.xcworkspace -scheme deltachat-ios -configuration Release -destination 'generic/platform=iOS' -derivedDataPath ../build-device ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build 2>&1 | tee ../evidence/build.log
-      - name: Verify and package unsigned candidate with extension metadata
+      - name: green — Verify and package unsigned candidate with extension metadata
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -150,7 +155,7 @@ jobs:
           (cd "$stage" && ditto -c -k --keepParent Payload "$output")
           unzip -tq "$output"
           (cd dist && shasum -a 256 "$name" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
-      - name: Archive matching crash symbols
+      - name: green — Archive matching crash symbols
         if: success()
         run: |
           set -euo pipefail
@@ -163,14 +168,144 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: PChat-DeltaChat-${{ matrix.variant }}-evidence
+          name: PChat-DeltaChat-green-evidence
           path: evidence/
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: PChat-DeltaChat-${{ matrix.variant }}-unsigned
+          name: PChat-DeltaChat-green-unsigned
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Reset tracked upstream sources for purple, preserve native build cache
+        run: |
+          set -euo pipefail
+          git -C upstream reset --hard 889c4b1356244fb4bf9425fa5a1c254dee4b7ae9
+          git -C upstream clean -fd
+          git -C upstream submodule foreach --recursive 'git reset --hard && git clean -fd'
+          test -z "$(git -C upstream status --porcelain)"
+          mv evidence evidence-green
+          mv dist dist-green
+          echo "PCHAT_VARIANT=purple" >> "$GITHUB_ENV"
+      - name: purple — Prepare isolated app before dependency resolution
+        run: |
+          set -euo pipefail
+          mkdir -p evidence dist
+          python3 tools/deltachat/prepare_variant.py --upstream upstream --variant "$PCHAT_VARIANT" --app-identifier-prefix "$PCHAT_PREFIX" --icon-renderer ios/Design/RenderPChatIcon.swift | tee evidence/identity.json
+          python3 tools/deltachat/prepare_private_ui.py --upstream upstream | tee evidence/private-ui.txt
+          if [[ "$PCHAT_STANDALONE" == true ]]; then
+            python3 tools/deltachat/prepare_standalone.py --upstream upstream | tee evidence/standalone.txt
+          fi
+          cd upstream
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('scripts/build-core.sh')
+          src=p.read_text()
+          old='export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"\nexport PATH="$HOME/.cargo/bin:$PATH"'
+          new='export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:$PATH"'
+          assert src.count(old)==1
+          p.write_text(src.replace(old,new,1))
+          PY
+          bash -n scripts/build-core.sh
+          git diff --check
+          git diff --stat | tee ../evidence/patch-stat.txt
+          git submodule status --recursive | tee ../evidence/submodules.txt
+      - name: purple — Install locked CocoaPods
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          test "$(pod _1.16.2_ --version)" = 1.16.2
+          pod _1.16.2_ install --deployment
+          git diff --exit-code -- Podfile.lock
+      - name: purple — Compile complete unsigned arm64 device app
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          xcodebuild -workspace deltachat-ios.xcworkspace -scheme deltachat-ios -configuration Release -destination 'generic/platform=iOS' -derivedDataPath ../build-device ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build 2>&1 | tee ../evidence/build.log
+      - name: purple — Verify and package unsigned candidate with extension metadata
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, plistlib, subprocess
+          from pathlib import Path
+          r=json.loads(Path('evidence/identity.json').read_text())
+          products=Path('build-device/Build/Products/Release-iphoneos')
+          matches=[]
+          for app in products.glob('*.app'):
+              info=plistlib.loads((app/'Info.plist').read_bytes())
+              if info.get('CFBundleIdentifier')==r['bundleID']:
+                  matches.append((app,info))
+          assert len(matches)==1, 'Main bundle not found or ambiguous'
+          app, info=matches[0]
+          assert info['CFBundleDisplayName']==r['displayName']
+          assert info['CFBundleSupportedPlatforms']==['iPhoneOS']
+          arch=subprocess.check_output(['xcrun','lipo','-archs',str(app/info['CFBundleExecutable'])],text=True).strip()
+          assert arch=='arm64',arch
+          assert not (app/'embedded.mobileprovision').exists()
+          extensions=[]
+          for ext in sorted((app/'PlugIns').glob('*.appex')):
+              data=plistlib.loads((ext/'Info.plist').read_bytes())
+              assert data['CFBundleIdentifier'].startswith(r['bundleID']+'.')
+              assert not (ext/'embedded.mobileprovision').exists()
+              extensions.append({'id':data['CFBundleIdentifier'],'point':data.get('NSExtension',{}).get('NSExtensionPointIdentifier')})
+          assert any(e['point']=='com.apple.usernotifications.service' for e in extensions),'Notification service extension missing'
+          assert any(e['point']=='com.apple.share-services' for e in extensions),'Share extension missing'
+          report={**r,'architecture':arch,'extensions':extensions,'syntheticPrefix':os.environ['PCHAT_PREFIX']=='TESTTEAM01','sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'runtimeVerified':False,'standalone':os.environ['PCHAT_STANDALONE']=='true'}
+          if report['standalone']:
+              report['extensions']=[]
+              report['pushConfigured']=False
+              report['storage']='app-local'
+          Path('dist/BUILD.json').write_text(json.dumps(report,indent=2)+'\n')
+          Path('evidence/app-path.txt').write_text(str(app)+'\n')
+          PY
+          app="$(cat evidence/app-path.txt)"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          mkdir "$stage/Payload" dist/signing-entitlements
+          ditto "$app" "$stage/Payload/PChat.app"
+          if [[ "$PCHAT_STANDALONE" == true ]]; then
+            rm -rf "$stage/Payload/PChat.app/PlugIns" "$stage/Payload/PChat.app/AppClips" "$stage/Payload/PChat.app/Watch"
+            cp upstream/deltachat-ios/deltachat-ios.entitlements dist/signing-entitlements/
+            name="PChat-$PCHAT_VARIANT-standalone-unsigned.ipa"
+          else
+            for f in deltachat-ios/deltachat-ios.entitlements DcShare/DcShare.entitlements DcNotificationService/DcNotificationService.entitlements DcAppClip/DcAppClip.entitlements; do
+              cp "upstream/$f" dist/signing-entitlements/
+            done
+          fi
+          if [[ "$PCHAT_STANDALONE" == true ]]; then
+            :
+          elif [[ "$PCHAT_PREFIX" == TESTTEAM01 ]]; then
+            name="PChat-$PCHAT_VARIANT-compile-only-unsigned.ipa"
+          else
+            name="PChat-$PCHAT_VARIANT-unsigned.ipa"
+          fi
+          output="$PWD/dist/$name"
+          (cd "$stage" && ditto -c -k --keepParent Payload "$output")
+          unzip -tq "$output"
+          (cd dist && shasum -a 256 "$name" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+      - name: purple — Archive matching crash symbols
+        if: success()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/symbols
+          for f in build-device/Build/Products/Release-iphoneos/*.dSYM; do
+            [[ -d "$f" ]] || continue
+            ditto "$f" "evidence/symbols/$(basename "$f")"
+            dwarfdump --uuid "$f" >> evidence/symbol-uuids.txt
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PChat-DeltaChat-purple-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: PChat-DeltaChat-purple-unsigned
           path: dist/
           if-no-files-found: error
           retention-days: 14
