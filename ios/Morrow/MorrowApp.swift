@@ -31,6 +31,9 @@ func keychain(_ value: Data? = nil) -> Data? {
     @Published var messages: [Entry] = []; @Published var posts: [FeedPost] = []; @Published var cities: [City] = []; @Published var error = ""
     @Published var busy = false
     @Published var profiles: [PersonProfile] = []
+    @Published private(set) var readByPeer: Set<String> = []
+    private var readByMe: Set<String> = []
+    private var markingRead: Set<String> = []
     private var generation = 0
     private var refreshSerial = 0
     private var appliedSerial = 0
@@ -87,6 +90,29 @@ func keychain(_ value: Data? = nil) -> Data? {
         guard let id = reply["id"], id.count == 32 else { throw URLError(.cannotParseResponse) }
         return id
     }
+    private struct ReadSnapshot: Codable {
+        let readByPeer: [String]
+        let readByMe: [String]
+    }
+    func refreshReceipts() async {
+        guard let c = credentials else { return }
+        if let data = try? await request("/v1/messages/read"),
+           let result = try? JSONDecoder().decode(ReadSnapshot.self, from: data),
+           credentials?.token == c.token, !Task.isCancelled {
+            readByPeer.formUnion(result.readByPeer)
+            readByMe.formUnion(result.readByMe)
+        }
+    }
+    func markRead(_ id: String) async {
+        guard let c = credentials,
+              messages.contains(where: { $0.id == id && $0.author != c.user }),
+              !readByMe.contains(id), markingRead.insert(id).inserted else { return }
+        defer { markingRead.remove(id) }
+        do {
+            _ = try await request("/v1/messages/read", method: "POST", body: JSONEncoder().encode(["id": id]))
+            if credentials?.token == c.token { readByMe.insert(id) }
+        } catch { /* retry when the message becomes visible again */ }
+    }
     func refresh(silent: Bool = false) async {
         guard credentials != nil else { return }
         let g = generation
@@ -109,6 +135,7 @@ func keychain(_ value: Data? = nil) -> Data? {
             messageCursor = next
             lastKnownSequence = max(lastKnownSequence, next)
             await refreshProfiles()
+            await refreshReceipts()
             // A feed or city failure must never block committed chat history.
             if let data = try? await request("/v1/feed"), let p = try? JSONDecoder().decode([FeedPost].self, from: data),
                !Task.isCancelled, g == generation, serial == appliedSerial { posts = p }
