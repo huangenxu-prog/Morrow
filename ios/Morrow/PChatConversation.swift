@@ -179,6 +179,7 @@ struct PChatConversation: View {
     @State private var failed = false
     @State private var settings = false
     @State private var confirmClear = false
+    @State private var keyboardVisible = false
     private var other: String { store.credentials?.user == "1" ? "2" : "1" }
     private func quoteText(_ entry: Entry) -> String {
         switch entry.kind {
@@ -230,10 +231,10 @@ struct PChatConversation: View {
                 status: mine ? (store.readByPeer.contains(entry.id) ? .readBy([other]) : .sent) : nil,
                 createdAt: parser.date(from: entry.created) ?? Date(timeIntervalSince1970: 0),
                 attributedText: AttributedString(entry.kind == "text" || entry.kind == "emoji" ? entry.body : ""),
-                attachments: store.chatMedia[entry.body].map { media in
+                attachments: ["image", "video"].contains(entry.kind) ? (store.chatMedia[entry.body].map { media in
                     [Attachment(id: entry.id, thumbnail: media.thumbnail, full: media.full,
                                 type: entry.kind == "video" ? .video : .image)]
-                } ?? [],
+                } ?? []) : [],
                 recording: recording,
                 replyMessage: quote(for: entry.id, entries: entries, parser: parser)
             )
@@ -364,7 +365,12 @@ struct PChatConversation: View {
         }
         .background(pchatChatBG)
         .onAppear { chatVisible = true }
-        .onDisappear { chatVisible = false }
+        .onDisappear { chatVisible = false; keyboardVisible = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            if chatVisible && !settings { keyboardVisible = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+        .toolbar(keyboardVisible && chatVisible ? .hidden : .visible, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.white, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -396,15 +402,22 @@ struct PChatConversation: View {
                         }
                     }
                     Section("本机聊天记录") {
-                        Button("一键清除本机聊天记录", role: .destructive) { confirmClear = true }
-                        Button("恢复服务器记录") { Task { await store.restore() } }
+                        Button("一键清除本机聊天记录", role: .destructive) { confirmClear = true }.disabled(sending)
+                        Button("恢复服务器记录") { Task { await store.restore() } }.disabled(sending)
                         Text("仅清除本机显示，服务器和对方的记录保留。").font(.footnote)
                     }
                 }
                 .navigationTitle("设置")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { settings = false } } }
                 .confirmationDialog("清除本机聊天记录？", isPresented: $confirmClear, titleVisibility: .visible) {
-                    Button("清除", role: .destructive) { Task { await store.clear() } }
+                    Button("清除", role: .destructive) {
+                        guard !sending else { return }
+                        pending.removeAll()
+                        failed = false
+                        Task { await store.clear() }
+                    }
+                } message: {
+                    Text("清除本机聊天记录及尚未发送的草稿，不会删除服务器或对方已收到的消息。")
                 }
             }
         }
