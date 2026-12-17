@@ -1,0 +1,69 @@
+name: PChat Element X baseline
+on:
+  push:
+    branches: [rebuild/pchat-elementx]
+    paths:
+      - '.github/workflows/elementx-baseline.yml'
+      - 'tools/elementx/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: elementx-baseline-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  upstream:
+    runs-on: xcode-27
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: element-hq/element-x-ios
+          ref: 975651ac92c16c346852f778da108dd249d991e5
+          path: upstream
+          persist-credentials: false
+          submodules: false
+      - name: Configure official toolchain
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_27.app
+          xcodebuild -version
+          export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          brew install xcodegen pkl
+          mkdir -p ../evidence
+          {
+            git rev-parse HEAD
+            xcodebuild -version
+            xcodegen --version
+            shasum -a 256 ElementX.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          } | tee ../evidence/toolchain.txt
+      - name: Resolve pinned Swift packages
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          xcodebuild -project ElementX.xcodeproj -scheme ElementX -resolvePackageDependencies -onlyUsePackageVersionsFromResolvedFile 2>&1 | tee ../evidence/packages.log
+      - name: Compile original device app without signing
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          xcodebuild -project ElementX.xcodeproj -scheme ElementX -configuration Release -destination 'generic/platform=iOS' -derivedDataPath ../build-original -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee ../evidence/build.log
+      - name: Record original app and verify identity configuration
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          app=../build-original/Build/Products/Release-iphoneos/ElementX.app
+          test -d "$app"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist"
+          du -sh "$app" | tee ../evidence/app-size.txt
+          git diff --exit-code -- ElementX.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ElementX-baseline-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
