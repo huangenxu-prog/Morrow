@@ -20,7 +20,7 @@ struct PChatNotificationSettings: View {
         Form {
             Section("消息通知") {
                 LabeledContent("系统通知权限", value: permission)
-                LabeledContent("本机推送注册", value: push.registrationFailed ? "注册失败" : (push.token.isEmpty ? "尚未获得凭据" : "已获得凭据"))
+                LabeledContent("本机推送注册", value: PChatBuild.isTestCopy ? "测试版不注册" : (push.registrationFailed ? "注册失败" : (push.token.isEmpty ? "尚未获得凭据" : "已获得凭据")))
                 LabeledContent("服务器推送服务", value: server)
                 LabeledContent("服务器设备记录", value: registered)
                 Button("重新检查") { Task { await check() } }.disabled(loading)
@@ -31,7 +31,7 @@ struct PChatNotificationSettings: View {
                 }
             }
             Section {
-                Text("推送只包含通用的新消息提示。服务器已登记设备不代表苹果已经成功送达；需使用两部真机测试。")
+                Text(PChatBuild.isTestCopy ? "测试副本不会修改正式设备的推送注册。" : "推送只包含通用的新消息提示。服务器已登记设备不代表苹果已经成功送达；需使用两部真机测试。")
                     .font(.footnote)
             }
         }
