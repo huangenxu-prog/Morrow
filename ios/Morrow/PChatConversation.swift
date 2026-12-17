@@ -343,6 +343,7 @@ struct PChatConversation: View {
                 inputText: pchatText, inputPlaceholderText: pchatMuted,
                 sendButtonBackground: pchatGreen
             ))
+            .id(store.historyEpoch)
             if !pending.isEmpty {
                 HStack {
                     if sending {
