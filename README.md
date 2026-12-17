@@ -25,7 +25,7 @@ python3 smoke_test.py
 `MORROW_DATA=/opt/morrow/data ./morrow import-cities history.json`
 
 ## iOS 工程
-macOS 安装 Xcode 与 XcodeGen 后，在 ios 目录执行 `xcodegen generate`，打开生成的 Morrow.xcodeproj，配置两台设备的签名及独立 Bundle ID。当前源码仅通过 Swift 语法解析，未通过 Xcode 类型检查、模拟器或真机测试，未生成 IPA。
+macOS 安装 Xcode 与 XcodeGen 后，在 ios 目录依次执行 `bash prepare-assets.sh`、`xcodegen generate`，打开生成的 Morrow.xcodeproj，配置两台设备的签名及独立 Bundle ID。当前源码仅通过 Swift 语法解析，未通过 Xcode 类型检查、模拟器或真机测试，未生成 IPA。
 
 ## 下一阶段必须完成（非新增业务范围）
 1. WebSocket 实时收发、消息发送失败重试与持久队列、分页与断线补同步、本地清除/恢复边界可靠性；当前前台每5秒轮询，未接入 APNs。
@@ -35,3 +35,6 @@ macOS 安装 Xcode 与 XcodeGen 后，在 ios 目录执行 `xcodegen generate`�
 5. 阿里云容量确认、HTTPS、媒体配额和备份恢复演练，严格不改 BusX。生产数据不做端到端加密承诺，现版本仅传输层 HTTPS 方案与服务端访问隔离。
 
 本版本为初始研发基线，不是生产交付版本。
+
+## 已选定的应用图标
+方案 D（奶白聊天气泡、青绿色远山）。资源从认可的设计板提取，去除外部背景、延展圆角内的颜色为不透明方形；iOS 自行裁切系统圆角。`ios/Design/AppIcon-D.jpg` 是压缩后的 256px 来源，`ios/prepare-assets.sh` 在 macOS 生成 1024px PNG，非原生 1024px 绘制。GitHub Actions 构建前执行该步骤。上一轮服务端 CI 通过，iOS 任务被取消，尚无编译成功证据。

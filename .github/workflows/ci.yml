@@ -22,6 +22,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
+      - run: bash prepare-assets.sh
+        working-directory: ios
       - run: xcodegen generate
         working-directory: ios
       - run: xcodebuild -project Morrow.xcodeproj -scheme Morrow -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
