@@ -32,6 +32,22 @@ final class PChatOutbox: ObservableObject {
         return next
     }
 
+    // Engine-independent text input: persist before clearing the composer.
+    func enqueueText(_ text: String, replyTo: String? = nil, store: Store) async -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !busy, captures.isEmpty else { return false }
+        do {
+            let disk = try open(store)
+            let next = parts + [OutboxPart(id: UUID().uuidString, kind: "text", replyTo: replyTo, body: text)]
+            try disk.write(next)
+            parts = next
+            Task { await self.resume(store) }
+            return true
+        } catch {
+            failure = "消息尚未保存，请重试。"
+            return false
+        }
+    }
+
     func enqueue(_ draft: DraftMessage, store: Store) async {
         captures.append(draft)
         await resume(store)
