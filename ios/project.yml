@@ -5,11 +5,18 @@ options:
 settings:
   base:
     SWIFT_VERSION: '5.0'
+packages:
+  ExyteChat:
+    url: https://github.com/exyte/Chat.git
+    exactVersion: 3.3.7
 targets:
   Morrow:
     type: application
     platform: iOS
     sources: [Morrow]
+    dependencies:
+      - package: ExyteChat
+        product: ExyteChat
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.morrow.privateapp
