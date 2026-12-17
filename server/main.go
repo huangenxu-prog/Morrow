@@ -63,6 +63,10 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 func (s *Server) items(w http.ResponseWriter, r *http.Request, user, table string) {
 	switch r.Method {
 	case "GET":
+		if table == "messages" && r.URL.Query().Has("after") {
+			s.messagePage(w, r)
+			return
+		}
 		rows, e := s.db.query("SELECT id,author,kind,body,created FROM " + table + " ORDER BY seq DESC LIMIT 200")
 		if e != nil {
 			fail(w, 500, "storage error")
@@ -119,6 +123,34 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request, user, table strin
 	default:
 		fail(w, 405, "method")
 	}
+}
+// messagePage uses immutable SQLite sequence numbers, not client clocks.
+func (s *Server) messagePage(w http.ResponseWriter, r *http.Request) {
+	after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	if err != nil || after < 0 {
+		fail(w, 400, "invalid cursor")
+		return
+	}
+	rows, err := s.db.query("SELECT seq,id,author,kind,body,created FROM messages WHERE seq > ? ORDER BY seq ASC LIMIT 201", strconv.FormatInt(after, 10))
+	if err != nil {
+		fail(w, 500, "storage error")
+		return
+	}
+	more := len(rows) > 200
+	if more {
+		rows = rows[:200]
+	}
+	items := []Item{}
+	next := after
+	for _, a := range rows {
+		next, err = strconv.ParseInt(a[0], 10, 64)
+		if err != nil {
+			fail(w, 500, "invalid sequence")
+			return
+		}
+		items = append(items, Item{a[1], a[2], a[3], a[4], a[5]})
+	}
+	write(w, map[string]any{"items": items, "next": next, "more": more})
 }
 func (s *Server) media(w http.ResponseWriter, r *http.Request, user string) {
 	if r.Method == "POST" && r.URL.Path == "/v1/media" {
