@@ -1,7 +1,7 @@
 name: Morrow CI
 on:
   push:
-    branches: [main, rebuild/pchat-1.0-exyte]
+    branches: [main, rebuild/pchat-1.0-exyte, rebuild/pchat-messagekit]
   workflow_dispatch:
 permissions:
   contents: read
