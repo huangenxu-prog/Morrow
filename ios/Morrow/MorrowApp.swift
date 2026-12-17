@@ -1,4 +1,6 @@
 import SwiftUI
+import UserNotifications
+import UIKit
 import PhotosUI
 import MapKit
 import Security
@@ -151,10 +153,51 @@ func keychain(_ value: Data? = nil) -> Data? {
     nonisolated func locationManager(_ manager:CLLocationManager,didFailWithError error:Error){}
     nonisolated func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]){guard let loc=locations.last else{return};Task{@MainActor in if let p = try? await CLGeocoder().reverseGeocodeLocation(loc,preferredLocale:Locale(identifier:"zh_CN")).first, let name=p.locality {let id=[p.isoCountryCode ?? "",p.administrativeArea ?? "",name].joined(separator:"/"); self.onCity?(City(id:id,name:name,first:"",source:"automatic"))}}}
 }
-@main struct MorrowApp: App { @StateObject private var store=Store(); var body: some Scene {WindowGroup {Root().environmentObject(store).tint(ink).preferredColorScheme(.light)}} }
+@MainActor final class PushDelegate: NSObject, UIApplicationDelegate, ObservableObject {
+    @Published var token = ""
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        token = deviceToken.map { String(format: "%02x", $0) }.joined()
+    }
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        // Messaging works without notification permission or an APNs entitlement.
+        token = ""
+    }
+    func activate() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        var allowed = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional || settings.authorizationStatus == .ephemeral
+        if settings.authorizationStatus == .notDetermined {
+            allowed = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        }
+        if allowed { UIApplication.shared.registerForRemoteNotifications() }
+        else { UIApplication.shared.unregisterForRemoteNotifications(); token = "" }
+        return allowed
+    }
+}
+@main struct MorrowApp: App {
+    @StateObject private var store=Store()
+    @UIApplicationDelegateAdaptor(PushDelegate.self) private var push
+    var body: some Scene { WindowGroup { Root().environmentObject(store).environmentObject(push).tint(ink).preferredColorScheme(.light) } }
+}
 struct Root: View {
+    @EnvironmentObject var push: PushDelegate
     @EnvironmentObject var store:Store; @Environment(\.scenePhase) var scene; @State private var tab=0; @StateObject private var locator=Locator(); @AppStorage("cityEnabled") private var cityEnabled=false
-    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{Chat()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints()}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; locator.onCity={city in guard cityEnabled else{return}; Task{await store.report(city)}}; if cityEnabled {locator.locate()}; await store.liveSync()}.alert("朝暮",isPresented:Binding(get:{!store.error.isEmpty},set:{if !$0{store.error=""}})){Button("好",role:.cancel){store.error=""}}message:{Text(store.error)} }
+    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{Chat()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints()}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; locator.onCity={city in guard cityEnabled else{return}; Task{await store.report(city)}}; if cityEnabled {locator.locate()}; await store.liveSync()}
+        .task(id: "\(scene)-\(store.credentials?.user ?? "")") {
+            guard scene == .active, store.credentials != nil else { return }
+            if !(await push.activate()), !Task.isCancelled {
+                _ = try? await store.request("/v1/push/device", method: "DELETE")
+            }
+        }
+        .task(id: "\(scene)-\(store.credentials?.user ?? "")-\(push.token)") {
+            guard scene == .active, store.credentials != nil, !push.token.isEmpty else { return }
+            let token = push.token
+            let data = try? JSONEncoder().encode(["token":token])
+            while !Task.isCancelled {
+                do { _ = try await store.request("/v1/push/device", method:"POST", body:data); return }
+                catch { try? await Task.sleep(for: .seconds(15)) }
+            }
+        }.alert("朝暮",isPresented:Binding(get:{!store.error.isEmpty},set:{if !$0{store.error=""}})){Button("好",role:.cancel){store.error=""}}message:{Text(store.error)} }
 }
 struct Setup: View { @EnvironmentObject var store:Store; @State var endpoint=""; @State var token=""; @State var user="1"; var body:some View { Form {Section("朝暮 · Morrow") {Text("仅首次设备配置，不开放注册。") ; TextField("HTTPS 服务地址",text:$endpoint).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField("设备访问密钥",text:$token); Picker("设备",selection:$user){Text("我的设备").tag("1");Text("她的设备").tag("2")}; Button("进入朝暮"){store.configure(Credentials(endpoint:endpoint,token:token,user:user));Task{await store.refresh()}}.disabled(!endpoint.hasPrefix("https://") || token.count<32)}}.scrollContentBackground(.hidden).background(paper)} }
 // MARK: - Approved visual system

@@ -34,6 +34,7 @@ type Server struct {
 	tokens [2]string
 	dir    string
 	events eventHub
+	push *pushService
 }
 
 func now() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z") }
@@ -103,7 +104,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request, user, table strin
 			fail(w, 400, "invalid kind")
 			return
 		}
-		_, e := s.db.query("INSERT OR IGNORE INTO "+table+" (id,author,kind,body,created) VALUES(?,?,?,?,?)", m.ID, user, m.Kind, m.Body, now())
+		inserted, e := s.db.query("INSERT OR IGNORE INTO "+table+" (id,author,kind,body,created) VALUES(?,?,?,?,?) RETURNING id", m.ID, user, m.Kind, m.Body, now())
 		if e != nil {
 			fail(w, 500, "storage error")
 			return
@@ -118,7 +119,10 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request, user, table strin
 			fail(w, 409, "id conflict")
 			return
 		}
-		s.events.publish()
+		if len(inserted) == 1 {
+			s.events.publish()
+			if table == "messages" && s.push != nil { s.push.enqueue(user) }
+		}
 		write(w, Item{a[0], a[1], a[2], a[3], a[4]})
 	default:
 		fail(w, 405, "method")
@@ -266,6 +270,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, map[string]string{"now": now()})
 	case r.URL.Path == "/v1/events" && r.Method == "GET":
 		s.socket(w, r, u)
+	case r.URL.Path == "/v1/push/device":
+		s.pushDevice(w, r, u)
 	case r.URL.Path == "/v1/messages":
 		s.items(w, r, u, "messages")
 	case r.URL.Path == "/v1/posts":
@@ -292,7 +298,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	for _, q := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000", "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,author TEXT,kind TEXT,body TEXT,created TEXT)", "CREATE TABLE IF NOT EXISTS posts(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,author TEXT,kind TEXT,body TEXT,created TEXT)", "CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,kind TEXT,author TEXT)", "CREATE TABLE IF NOT EXISTS cities(id TEXT PRIMARY KEY,name TEXT,first TEXT,source TEXT)", "CREATE TABLE IF NOT EXISTS presence(author TEXT PRIMARY KEY,city TEXT,name TEXT,seen INTEGER)"} {
+	for _, q := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000", "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,author TEXT,kind TEXT,body TEXT,created TEXT)", "CREATE TABLE IF NOT EXISTS posts(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,author TEXT,kind TEXT,body TEXT,created TEXT)", "CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,kind TEXT,author TEXT)", "CREATE TABLE IF NOT EXISTS cities(id TEXT PRIMARY KEY,name TEXT,first TEXT,source TEXT)", "CREATE TABLE IF NOT EXISTS presence(author TEXT PRIMARY KEY,city TEXT,name TEXT,seen INTEGER)", "CREATE TABLE IF NOT EXISTS push_devices(author TEXT PRIMARY KEY,token TEXT NOT NULL UNIQUE)"} {
 		if _, e = db.query(q); e != nil {
 			log.Fatal(e)
 		}
@@ -322,6 +328,9 @@ func main() {
 	if len(s.tokens[0]) < 32 || len(s.tokens[1]) < 32 || s.tokens[0] == s.tokens[1] {
 		log.Fatal("configure two distinct random tokens of at least 32 characters")
 	}
+	provider, err := apnsFromEnv()
+	if err != nil { log.Fatal(err) }
+	if provider != nil { s.push = newPushService(db, provider.send); go s.push.run() }
 	addr := os.Getenv("MORROW_LISTEN")
 	if addr == "" {
 		addr = "127.0.0.1:18765"
