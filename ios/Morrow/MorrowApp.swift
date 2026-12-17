@@ -36,6 +36,17 @@ func keychain(_ value: Data? = nil) -> Data? {
         } catch { if !Task.isCancelled { self.error = "同步失败，请检查网络。" } }
     }
     func send(_ body:String, kind:String = "text", post:Bool = false) async { guard !body.isEmpty,!busy else {return}; busy = true; defer {busy = false}; do { let e = Entry(id:UUID().uuidString,author:"",kind:kind,body:body,created:""); _ = try await request(post ? "/v1/posts":"/v1/messages",method:"POST",body:JSONEncoder().encode(e)); await refresh() } catch {self.error = "发送失败，请重试。"} }
+    @discardableResult func sendText(_ value: String, post: Bool) async -> Bool {
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !busy else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            let e = Entry(id: UUID().uuidString, author: "", kind: "text", body: value, created: "")
+            _ = try await request(post ? "/v1/posts" : "/v1/messages", method: "POST", body: JSONEncoder().encode(e))
+            await refresh()
+            return true
+        } catch { self.error = "发送失败，请重试。"; return false }
+    }
     func upload(_ item:PhotosPickerItem, post:Bool) async { guard !busy else {return}; busy = true; defer {busy = false}; do { guard let data = try await item.loadTransferable(type:Data.self), data.count <= 50*1024*1024 else {self.error = "文件读取失败或超过50 MB";return}; let kind = item.supportedContentTypes.contains(where:{$0.conforms(to:.movie)}) ? "video":"image"; let reply = try JSONDecoder().decode([String:String].self,from:await request("/v1/media?kind=\(kind)",method:"POST",body:data,contentType:"application/octet-stream")); guard let id = reply["id"] else {throw URLError(.cannotParseResponse)}; let e = Entry(id:UUID().uuidString,author:"",kind:kind,body:id,created:""); _ = try await request(post ? "/v1/posts":"/v1/messages",method:"POST",body:JSONEncoder().encode(e)); await refresh() } catch {self.error = "媒体发送失败。"} }
     func clear() async { do { let clock = try JSONDecoder().decode([String:String].self,from:await request("/v1/clock")); guard let stamp = clock["now"] else {throw URLError(.cannotParseResponse)}; generation += 1; cutoff = stamp; messages = []; URLCache.shared.removeAllCachedResponses() } catch {self.error = "无法确认清除时间，请联网重试。"} }
     func restore() async { generation += 1; cutoff = ""; await refresh() }
@@ -53,16 +64,386 @@ func keychain(_ value: Data? = nil) -> Data? {
 @main struct MorrowApp: App { @StateObject private var store=Store(); var body: some Scene {WindowGroup {Root().environmentObject(store).tint(ink).preferredColorScheme(.light)}} }
 struct Root: View {
     @EnvironmentObject var store:Store; @Environment(\.scenePhase) var scene; @State private var tab=0; @StateObject private var locator=Locator(); @AppStorage("cityEnabled") private var cityEnabled=false
-    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{Chat()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"sun.max")}.tag(1); NavigationStack{Footprints()}.tabItem{Label("时光",systemImage:"map")}.tag(2)}} }.task(id:scene){guard scene == .active else{return}; locator.onCity={city in Task{await store.report(city)}}; if cityEnabled {locator.locate()}; while !Task.isCancelled {await store.refresh(); try? await Task.sleep(for:.seconds(5))}}.alert("朝暮",isPresented:Binding(get:{!store.error.isEmpty},set:{if !$0{store.error=""}})){Button("好",role:.cancel){store.error=""}}message:{Text(store.error)} }
+    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{Chat()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints()}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:scene){guard scene == .active else{return}; locator.onCity={city in guard cityEnabled else{return}; Task{await store.report(city)}}; if cityEnabled {locator.locate()}; while !Task.isCancelled {await store.refresh(); try? await Task.sleep(for:.seconds(5))}}.alert("朝暮",isPresented:Binding(get:{!store.error.isEmpty},set:{if !$0{store.error=""}})){Button("好",role:.cancel){store.error=""}}message:{Text(store.error)} }
 }
 struct Setup: View { @EnvironmentObject var store:Store; @State var endpoint=""; @State var token=""; @State var user="1"; var body:some View { Form {Section("朝暮 · Morrow") {Text("仅首次设备配置，不开放注册。") ; TextField("HTTPS 服务地址",text:$endpoint).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField("设备访问密钥",text:$token); Picker("设备",selection:$user){Text("我的设备").tag("1");Text("她的设备").tag("2")}; Button("进入朝暮"){store.configure(Credentials(endpoint:endpoint,token:token,user:user));Task{await store.refresh()}}.disabled(!endpoint.hasPrefix("https://") || token.count<32)}}.scrollContentBackground(.hidden).background(paper)} }
-struct MediaView: View { @EnvironmentObject var store:Store; var entry:Entry; @State private var image:UIImage?; @State private var player:AVPlayer?; @State private var file:URL?; var body:some View {Group{if let image {Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:250)} else if let player {VideoPlayer(player:player).frame(height:200)} else {Button(entry.kind == "video" ? "加载视频":"加载图片"){Task{await load()}}}}.onDisappear{player?.pause();player=nil;image=nil;if let file{try? FileManager.default.removeItem(at:file)}} }
-    func load() async {guard let data=try? await store.request("/v1/media/\(entry.body)") else{return}; if entry.kind=="image" {image=UIImage(data:data)} else {let p=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".mov");do{try data.write(to:p,options:[.atomic,.completeFileProtection]);file=p;player=AVPlayer(url:p)}catch{}}}
+// MARK: - Approved visual system
+private let warmPaper = Color(red: 249/255, green: 247/255, blue: 241/255)
+private let forest = Color(red: 58/255, green: 79/255, blue: 61/255)
+private let sage = Color(red: 108/255, green: 132/255, blue: 105/255)
+private let gold = Color(red: 246/255, green: 215/255, blue: 143/255)
+private let quiet = Color(red: 111/255, green: 119/255, blue: 108/255)
+
+private struct PageHeading: View {
+    let title: String
+    let subtitle: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.system(size: 32, weight: .semibold, design: .serif)).foregroundStyle(forest)
+            if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(quiet) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityAddTraits(.isHeader)
+    }
 }
-struct EntryBody: View {var e:Entry;var body:some View {if e.kind == "image" || e.kind == "video" {MediaView(entry:e)} else {Text(e.body).textSelection(.enabled)}}}
-struct Chat: View { @EnvironmentObject var store:Store; @State private var draft=""; @State private var photo:PhotosPickerItem?; @State private var confirm=false; @State private var settings=false
-    var body:some View { VStack(spacing:0){ScrollViewReader{proxy in ScrollView{LazyVStack(spacing:12){ForEach(store.messages){m in HStack{if m.author==store.credentials?.user {Spacer(minLength:45)};EntryBody(e:m).padding(12).background(m.author==store.credentials?.user ? leaf:.white,in:RoundedRectangle(cornerRadius:17));if m.author != store.credentials?.user {Spacer(minLength:45)}}.id(m.id)}}.padding()}.onChange(of:store.messages.last?.id,initial:true){_,id in if let id {proxy.scrollTo(id,anchor:.bottom)}}}; HStack(spacing:12){PhotosPicker(selection:$photo,matching:.any(of:[.images,.videos])){Image(systemName:"plus.circle").font(.title2)};TextField("发消息…",text:$draft,axis:.vertical).lineLimit(1...4).padding(10).background(.white,in:RoundedRectangle(cornerRadius:18));Button{let t=draft;draft="";Task{await store.send(t)}}label:{Image(systemName:"arrow.up.circle.fill").font(.title2)}.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || store.busy)}.padding(.horizontal).padding(.vertical,8)}.background(paper).navigationTitle("朝暮").navigationBarTitleDisplayMode(.inline).toolbar{ToolbarItem(placement:.topBarTrailing){Button{settings=true}label:{Image(systemName:"gearshape")}}}.sheet(isPresented:$settings){NavigationStack{Form{Section("本机聊天记录"){Button("一键清除本机聊天记录",role:.destructive){confirm=true};Button("恢复服务器记录"){Task{await store.restore()}}};Section{Text("清除仅对当前手机有效，服务器及对方记录不会删除。")}}.navigationTitle("设置").toolbar{Button("完成"){settings=false}}.confirmationDialog("清除本机聊天记录？",isPresented:$confirm,titleVisibility:.visible){Button("清除",role:.destructive){Task{await store.clear()}}}message:{Text("服务器保留历史记录，之后只显示新消息。")}}}.onChange(of:photo){_,p in if let p{Task{await store.upload(p,post:false);photo=nil}}} }
+private struct Avatar: View {
+    let mine: Bool
+    var body: some View {
+        Circle().fill(mine ? sage : leaf)
+            .overlay { Text(mine ? "我" : "你").font(.system(size: 13, weight: .medium)).foregroundStyle(mine ? Color.white : forest) }
+            .frame(width: 34, height: 34)
+            .accessibilityHidden(true)
+    }
 }
-struct Daily:View {@EnvironmentObject var store:Store;@State var text="";@State var photo:PhotosPickerItem?;var body:some View{ScrollView{VStack(alignment:.leading,spacing:16){HStack{TextField("分享日常…",text:$text,axis:.vertical);PhotosPicker(selection:$photo,matching:.any(of:[.images,.videos])){Image(systemName:"photo")};Button("发布"){let t=text;text="";Task{await store.send(t,post:true)}}.disabled(text.isEmpty || store.busy)}.padding().background(.white,in:RoundedRectangle(cornerRadius:16));ForEach(store.posts.reversed()){e in VStack(alignment:.leading,spacing:8){Text(e.author==store.credentials?.user ? "我":"对方").font(.caption).foregroundStyle(ink);EntryBody(e:e);Text(String(e.created.prefix(10))).font(.caption2).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading).padding().background(.white,in:RoundedRectangle(cornerRadius:16))}}.padding()}.background(paper).navigationTitle("日常").onChange(of:photo){_,p in if let p{Task{await store.upload(p,post:true);photo=nil}}}}}
-struct Footprints:View {@EnvironmentObject var store:Store; @State private var pins:[CityPin]=[];@AppStorage("cityEnabled") var cityEnabled=false;@StateObject var locator=Locator();var body:some View{ScrollView{VStack(alignment:.leading,spacing:16){Text("走过的地方，都有我们的故事。").foregroundStyle(ink);Text("\(store.cities.count) 座共同城市").font(.largeTitle.bold()).foregroundStyle(ink);Map { ForEach(pins) { pin in Annotation(pin.name, coordinate:pin.coordinate) { Circle().fill(ink).frame(width:13,height:13).overlay(Circle().stroke(.white,lineWidth:2)) } } }.mapStyle(.standard(elevation:.flat,pointsOfInterest:.excludingAll,showsTraffic:false)).frame(height:260).clipShape(RoundedRectangle(cornerRadius:20));Toggle("授权同城点亮",isOn:$cityEnabled);if cityEnabled {Button("更新当前城市"){locator.onCity={c in Task{await store.report(c)}};locator.locate()}};ForEach(store.cities){c in HStack{Circle().fill(ink).frame(width:10,height:10);Text(c.name);Spacer();Text(c.first.isEmpty ? "历史足迹":String(c.first.prefix(10))).font(.caption).foregroundStyle(.secondary)}}}.padding()}.background(paper).navigationTitle("时光").task(id:store.cities.map(\.id).joined(separator:"|")){ var result:[CityPin]=[]; for city in store.cities { if Task.isCancelled {return}; let address=city.id.contains("/") ? city.id.replacingOccurrences(of:"/",with:" ") : city.name; if let p=try? await CLGeocoder().geocodeAddressString(address).first, let coordinate=p.location?.coordinate {result.append(CityPin(id:city.id,name:city.name,coordinate:coordinate))} }; pins=result }}}
-struct CityPin:Identifiable {var id:String;var name:String;var coordinate:CLLocationCoordinate2D}
+private func shortTime(_ value: String) -> String {
+    let parser = ISO8601DateFormatter()
+    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    guard let date = parser.date(from: value) else { return String(value.prefix(10)) }
+    return Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(date: .abbreviated, time: .shortened)
+}
+
+struct MediaView: View {
+    @EnvironmentObject var store: Store
+    var entry: Entry
+    @State private var image: UIImage?
+    @State private var player: AVPlayer?
+    @State private var file: URL?
+    @State private var loading = false
+    @State private var failed = false
+    @State private var videoRequested = false
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 260, maxHeight: 260)
+            } else if let player {
+                VideoPlayer(player: player).frame(width: 240, height: 175)
+            } else {
+                Button {
+                    failed = false
+                    videoRequested = true
+                } label: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12).fill(leaf.opacity(0.65))
+                        if loading { ProgressView().tint(ink) }
+                        else {
+                            VStack(spacing: 7) {
+                                Image(systemName: entry.kind == "video" ? "play.circle.fill" : "photo").font(.title)
+                                Text(failed ? "重新加载" : (entry.kind == "video" ? "播放视频" : "加载图片")).font(.caption)
+                            }.foregroundStyle(forest)
+                        }
+                    }.frame(width: 220, height: 140)
+                }.buttonStyle(.plain).disabled(loading)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .task(id: videoRequested) {
+            if entry.kind == "image" || videoRequested { await load() }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            image = nil
+            if let file { try? FileManager.default.removeItem(at: file) }
+            file = nil
+            videoRequested = false
+        }
+    }
+    private func load() async {
+        guard !loading, image == nil, player == nil else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let data = try await store.request("/v1/media/\(entry.body)")
+            try Task.checkCancellation()
+            if entry.kind == "image" {
+                guard let decoded = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
+                image = decoded
+            } else {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+                try data.write(to: url, options: [.atomic, .completeFileProtection])
+                file = url
+                player = AVPlayer(url: url)
+            }
+        } catch {
+            if !Task.isCancelled { failed = true; videoRequested = false }
+        }
+    }
+}
+
+struct EntryBody: View {
+    var e: Entry
+    var body: some View {
+        if e.kind == "image" || e.kind == "video" { MediaView(entry: e) }
+        else { Text(e.body).textSelection(.enabled) }
+    }
+}
+
+struct Chat: View {
+    @EnvironmentObject var store: Store
+    @State private var draft = ""
+    @State private var photo: PhotosPickerItem?
+    @State private var confirm = false
+    @State private var settings = false
+    @FocusState private var typing: Bool
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 15) {
+                        if store.messages.isEmpty {
+                            Text("从一句问候开始。").font(.subheadline).foregroundStyle(quiet).padding(.top, 48)
+                        }
+                        ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, message in
+                            if index == 0 || String(message.created.prefix(16)) != String(store.messages[index - 1].created.prefix(16)) {
+                                Text(shortTime(message.created)).font(.caption2).foregroundStyle(quiet).padding(.top, 3)
+                            }
+                            messageRow(message).id(message.id)
+                        }
+                    }.padding(.horizontal, 14).padding(.vertical, 14)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .defaultScrollAnchor(.bottom)
+                .onChange(of: store.messages.last?.id, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .bottom) }
+                }
+            }
+            composer
+        }
+        .background(warmPaper)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(warmPaper, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("朝暮 · Morrow").font(.system(size: 22, weight: .semibold, design: .serif)).foregroundStyle(forest)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { settings = true } label: { Image(systemName: "gearshape").foregroundStyle(forest) }.accessibilityLabel("设置")
+            }
+        }
+        .sheet(isPresented: $settings) {
+            NavigationStack {
+                Form {
+                    Section("本机聊天记录") {
+                        Button("一键清除本机聊天记录", role: .destructive) { confirm = true }
+                        Button("恢复服务器记录") { Task { await store.restore() } }
+                    }
+                    Section { Text("清除只影响当前手机，服务器及对方记录继续保留。").font(.footnote) }
+                }
+                .navigationTitle("设置")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { settings = false } } }
+                .confirmationDialog("清除本机聊天记录？", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("清除", role: .destructive) { Task { await store.clear() } }
+                } message: { Text("服务器保留历史记录，之后只显示新消息。") }
+            }
+        }
+        .onChange(of: photo) { _, selected in
+            if let selected { Task { await store.upload(selected, post: false); photo = nil } }
+        }
+    }
+    private func messageRow(_ m: Entry) -> some View {
+        let mine = m.author == store.credentials?.user
+        let isMedia = m.kind == "image" || m.kind == "video"
+        return HStack(alignment: .top, spacing: 8) {
+            if mine { Spacer(minLength: 36) } else { Avatar(mine: false) }
+            EntryBody(e: m)
+                .font(.body)
+                .foregroundStyle(mine && !isMedia ? Color.white : Color.primary)
+                .padding(isMedia ? 0 : 12)
+                .background(isMedia ? Color.clear : (mine ? sage : Color.white), in: RoundedRectangle(cornerRadius: 17))
+            if mine { Avatar(mine: true) } else { Spacer(minLength: 36) }
+        }
+    }
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 9) {
+            PhotosPicker(selection: $photo, matching: .any(of: [.images, .videos])) {
+                Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
+            }.accessibilityLabel("发送图片或视频").disabled(store.busy)
+            TextField("发送消息", text: $draft, axis: .vertical)
+                .focused($typing).lineLimit(1...4).padding(.horizontal, 14).padding(.vertical, 11)
+                .background(.white, in: RoundedRectangle(cornerRadius: 22))
+                .accessibilityLabel("消息输入框")
+            Button {
+                let value = draft
+                Task {
+                    if await store.sendText(value, post: false), draft == value { draft = "" }
+                }
+            } label: {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 30)).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("发送").disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
+        }
+        .foregroundStyle(forest)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(warmPaper)
+    }
+}
+
+struct Daily: View {
+    @EnvironmentObject var store: Store
+    @State private var editing = false
+    @State private var text = ""
+    @State private var photo: PhotosPickerItem?
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top) {
+                    PageHeading(title: "日常", subtitle: "只属于我们的日常")
+                    Button { editing = true } label: {
+                        Label("记录", systemImage: "plus").font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 14).frame(height: 38)
+                            .background(leaf, in: Capsule())
+                    }.buttonStyle(.plain).foregroundStyle(forest)
+                }.padding(.bottom, 4)
+                if store.posts.isEmpty {
+                    Text("把今天的小事，留在这里。").font(.subheadline).foregroundStyle(quiet)
+                        .frame(maxWidth: .infinity).padding(.vertical, 42)
+                }
+                ForEach(store.posts.reversed()) { e in
+                    let mine = e.author == store.credentials?.user
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 9) {
+                            Avatar(mine: mine)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(mine ? "我" : "你").font(.subheadline.weight(.semibold)).foregroundStyle(forest)
+                                Text(shortTime(e.created)).font(.caption2).foregroundStyle(quiet)
+                            }
+                            Spacer()
+                        }
+                        EntryBody(e: e).font(.body).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(15)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 19))
+                }
+            }.padding(16)
+        }
+        .background(warmPaper)
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $editing) {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("分享日常…", text: $text, axis: .vertical).lineLimit(3...8)
+                        PhotosPicker(selection: $photo, matching: .any(of: [.images, .videos])) {
+                            Label("选择图片或视频", systemImage: "photo")
+                        }.disabled(store.busy)
+                    }
+                    Section { Text("当前基础版支持单条文字或媒体发布。").font(.caption).foregroundStyle(.secondary) }
+                }
+                .navigationTitle("记录")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("发布") {
+                            let value = text
+                            Task { if await store.sendText(value, post: true) { if text == value { text = "" }; editing = false } }
+                        }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
+                    }
+                }
+            }
+            .onChange(of: photo) { _, selected in
+                if let selected { Task { await store.upload(selected, post: true); photo = nil } }
+            }
+        }
+    }
+}
+
+struct Footprints: View {
+    @EnvironmentObject var store: Store
+    @State private var pins: [CityPin] = []
+    @State private var position: MapCameraPosition = .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 34.5, longitude: 104), span: MKCoordinateSpan(latitudeDelta: 45, longitudeDelta: 55)))
+    @State private var selectedCity: City?
+    @AppStorage("cityEnabled") private var cityEnabled = false
+    @StateObject private var locator = Locator()
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 15) {
+                PageHeading(title: "时光", subtitle: "我们一起走过的城市")
+                Map(position: $position) {
+                    ForEach(pins) { pin in
+                        Annotation(pin.name, coordinate: pin.coordinate) {
+                            Button {
+                                selectedCity = store.cities.first { $0.id == pin.id }
+                            } label: {
+                                ZStack {
+                                    Circle().fill(gold.opacity(0.20)).frame(width: 32, height: 32)
+                                    Circle().fill(gold.opacity(0.55)).frame(width: 20, height: 20)
+                                    Circle().fill(gold).frame(width: 10, height: 10).overlay(Circle().stroke(.white, lineWidth: 1.5))
+                                }
+                            }.buttonStyle(.plain).accessibilityLabel(pin.name)
+                        }
+                    }
+                }
+                .mapStyle(.standard(elevation: .flat, pointsOfInterest: .excludingAll, showsTraffic: false))
+                .frame(height: 310)
+                .clipShape(RoundedRectangle(cornerRadius: 20))
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("我们一起去过").font(.subheadline).foregroundStyle(quiet)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(store.cities.count.formatted()).font(.system(size: 38, weight: .medium, design: .serif)).foregroundStyle(forest)
+                            Text("个城市").font(.subheadline).foregroundStyle(forest)
+                        }
+                    }
+                    Spacer()
+                }.padding(16).background(.white, in: RoundedRectangle(cornerRadius: 19))
+                if !store.cities.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(store.cities) { c in
+                            Button { selectedCity = c } label: {
+                                HStack(spacing: 12) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 12).fill(leaf).frame(width: 48, height: 48)
+                                        Image(systemName: "mappin").foregroundStyle(forest)
+                                    }
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(c.name).font(.body.weight(.medium)).foregroundStyle(forest)
+                                        Text(c.first.isEmpty ? "历史足迹 · 日期待补录" : String(c.first.prefix(10))).font(.caption).foregroundStyle(quiet)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(quiet)
+                                }.padding(12)
+                            }.buttonStyle(.plain)
+                            if c.id != store.cities.last?.id { Divider().padding(.leading, 72) }
+                        }
+                    }.background(.white, in: RoundedRectangle(cornerRadius: 19))
+                } else {
+                    Text("第一座共同城市，等你们点亮。").font(.subheadline).foregroundStyle(quiet).frame(maxWidth: .infinity).padding(.vertical, 16)
+                }
+                Toggle("授权同城点亮", isOn: $cityEnabled).tint(sage)
+                    .onChange(of: cityEnabled) { _, enabled in if enabled { updateCity() } }
+                if cityEnabled {
+                    Button("更新当前城市", action: updateCity).font(.footnote).foregroundStyle(forest)
+                }
+            }.padding(16)
+        }
+        .background(warmPaper)
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $selectedCity) { city in
+            VStack(alignment: .leading, spacing: 12) {
+                PageHeading(title: city.name, subtitle: city.first.isEmpty ? "历史足迹 · 日期待补录" : "首次点亮 · " + String(city.first.prefix(10)))
+                Text("我们一起走过的城市").font(.subheadline).foregroundStyle(quiet)
+                Spacer()
+            }.padding(24).frame(maxWidth: .infinity, alignment: .leading).background(warmPaper).presentationDetents([.medium])
+        }
+        .task(id: store.cities.map(\.id).joined(separator: "|")) {
+            var result: [CityPin] = []
+            for city in store.cities {
+                if Task.isCancelled { return }
+                let address = city.id.contains("/") ? city.id.replacingOccurrences(of: "/", with: " ") : city.name
+                if let p = try? await CLGeocoder().geocodeAddressString(address).first, let coordinate = p.location?.coordinate {
+                    result.append(CityPin(id: city.id, name: city.name, coordinate: coordinate))
+                }
+            }
+            guard !Task.isCancelled else { return }
+            pins = result
+        }
+    }
+    private func updateCity() {
+        locator.onCity = { c in
+            guard cityEnabled else { return }
+            Task { await store.report(c) }
+        }
+        locator.locate()
+    }
+}
+struct CityPin: Identifiable { var id: String; var name: String; var coordinate: CLLocationCoordinate2D }
