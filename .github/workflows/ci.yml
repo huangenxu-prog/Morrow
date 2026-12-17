@@ -26,6 +26,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Outbox persistence regression
         run: swiftc ios/Morrow/OutboxJournal.swift ios/Tests/OutboxJournalTests.swift -o /tmp/pchat-outbox-test && /tmp/pchat-outbox-test
+      - name: Daily photo preparation regression
+        run: swiftc ios/Morrow/FeedPhotoPreparation.swift ios/Tests/FeedPhotoPreparationTests.swift -o /tmp/pchat-feed-photo-test && /tmp/pchat-feed-photo-test
       - run: brew install xcodegen
       - run: bash prepare-assets.sh
         working-directory: ios
