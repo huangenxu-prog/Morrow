@@ -82,10 +82,14 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request, user, table strin
 		}
 		write(w, out)
 	case "POST":
-		var m Item
-		if !decode(w, r, &m) {
+		var input struct {
+			Item
+			ReplyTo string `json:"replyTo"`
+		}
+		if !decode(w, r, &input) {
 			return
 		}
+		m := input.Item
 		if len(m.ID) < 16 || len(m.ID) > 80 || len(m.Body) == 0 || len(m.Body) > 32000 {
 			fail(w, 400, "invalid item")
 			return
@@ -108,7 +112,19 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request, user, table strin
 			fail(w, 400, "invalid kind")
 			return
 		}
-		inserted, e := s.db.query("INSERT OR IGNORE INTO "+table+" (id,author,kind,body,created) VALUES(?,?,?,?,?) RETURNING id", m.ID, user, m.Kind, m.Body, now())
+		var inserted [][]string
+        var e error
+        if input.ReplyTo != "" {
+            if table!="messages" || input.ReplyTo==m.ID || len(input.ReplyTo)<16 || len(input.ReplyTo)>80 {
+                fail(w,400,"invalid reply target"); return
+            }
+            target,err:=s.db.query("SELECT id FROM messages WHERE id=?",input.ReplyTo)
+            if err!=nil {fail(w,500,"storage error");return}
+            if len(target)!=1 {fail(w,400,"reply target not found");return}
+            inserted,e=s.db.query("INSERT OR IGNORE INTO messages (id,author,kind,body,created,reply_to) VALUES(?,?,?,?,?,?) RETURNING id",m.ID,user,m.Kind,m.Body,now(),input.ReplyTo)
+        } else {
+            inserted,e=s.db.query("INSERT OR IGNORE INTO "+table+" (id,author,kind,body,created) VALUES(?,?,?,?,?) RETURNING id",m.ID,user,m.Kind,m.Body,now())
+        }
 		if e != nil {
 			fail(w, 500, "storage error")
 			return
@@ -123,6 +139,11 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request, user, table strin
 			fail(w, 409, "id conflict")
 			return
 		}
+		if input.ReplyTo!="" {
+            relation,err:=s.db.query("SELECT reply_to FROM messages WHERE id=?",m.ID)
+            if err!=nil {fail(w,500,"storage error");return}
+            if len(relation)!=1 || relation[0][0]!=input.ReplyTo {fail(w,409,"reply conflict");return}
+        }
 		if len(inserted) == 1 {
 			s.events.publish()
 			if table == "messages" && s.push != nil { s.push.enqueue(user) }
@@ -256,6 +277,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.socket(w, r, u)
 	case r.URL.Path == "/v1/push/device":
 		s.pushDevice(w, r, u)
+	case r.URL.Path == "/v1/messages/replies":
+		s.messageReplies(w,r)
 	case r.URL.Path == "/v1/messages/read":
 		s.messageReads(w, r, u)
 	case r.URL.Path == "/v1/messages":
@@ -295,6 +318,7 @@ func main() {
 			log.Fatal(e)
 		}
 	}
+	if e = ensureReplyColumn(db); e != nil { log.Fatal(e) }
 	if len(os.Args) == 3 && os.Args[1] == "import-cities" {
 		f, e := os.Open(os.Args[2])
 		if e != nil {
