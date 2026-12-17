@@ -32,6 +32,9 @@ func keychain(_ value: Data? = nil) -> Data? {
     @Published var busy = false
     @Published var profiles: [PersonProfile] = []
     @Published private(set) var voiceFiles: [String: URL] = [:]
+    @Published private(set) var chatMedia: [String: PrivateChatMedia] = [:]
+    private var loadingChatMedia: Set<String> = []
+    private let chatMediaDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatMedia-" + UUID().uuidString, isDirectory: true)
     private var loadingVoice: Set<String> = []
     private let voiceDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatVoice-" + UUID().uuidString, isDirectory: true)
     @Published private(set) var readByPeer: Set<String> = []
@@ -93,6 +96,50 @@ func keychain(_ value: Data? = nil) -> Data? {
         let reply = try JSONDecoder().decode([String: String].self, from: await request("/v1/media?kind=\(kind)", method: "POST", body: data, contentType: "application/octet-stream"))
         guard let id = reply["id"], id.count == 32 else { throw URLError(.cannotParseResponse) }
         return id
+    }
+    func loadChatMedia(_ entry: Entry) async {
+        let id = entry.body
+        guard ["image", "video"].contains(entry.kind), id.count == 32,
+              id.allSatisfy({ "0123456789abcdef".contains($0) }),
+              chatMedia[id] == nil, loadingChatMedia.insert(id).inserted else { return }
+        defer { loadingChatMedia.remove(id) }
+        let g = generation
+        var files: [URL] = []
+        do {
+            let data = try await request("/v1/media/\(id)")
+            guard !data.isEmpty, data.count <= 50 * 1024 * 1024, !Task.isCancelled, g == generation else { return }
+            try FileManager.default.createDirectory(at: chatMediaDirectory, withIntermediateDirectories: true)
+            let ext: String
+            if entry.kind == "image" {
+                guard UIImage(data: data) != nil else { throw URLError(.cannotDecodeContentData) }
+                let magic = String(decoding: data.prefix(6), as: UTF8.self)
+                ext = magic == "GIF87a" || magic == "GIF89a" ? "gif" : "img"
+            } else {
+                ext = "mov"
+            }
+            let full = chatMediaDirectory.appendingPathComponent(id + "." + ext)
+            try data.write(to: full, options: [.atomic, .completeFileProtection])
+            files.append(full)
+            var thumbnail = full
+            if entry.kind == "video" {
+                let asset = AVURLAsset(url: full)
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 512, height: 512)
+                let (frame, _) = try await generator.image(at: .zero)
+                guard let jpeg = UIImage(cgImage: frame).jpegData(compressionQuality: 0.8) else {
+                    throw URLError(.cannotDecodeContentData)
+                }
+                guard !Task.isCancelled, g == generation else { throw CancellationError() }
+                thumbnail = chatMediaDirectory.appendingPathComponent(id + "-thumb.jpg")
+                try jpeg.write(to: thumbnail, options: [.atomic, .completeFileProtection])
+                files.append(thumbnail)
+            }
+            guard !Task.isCancelled, g == generation else { throw CancellationError() }
+            chatMedia[id] = PrivateChatMedia(full: full, thumbnail: thumbnail)
+        } catch {
+            for file in files { try? FileManager.default.removeItem(at: file) }
+        }
     }
     func loadVoice(_ payload: VoiceMessagePayload) async {
         guard voiceFiles[payload.media] == nil, loadingVoice.insert(payload.media).inserted else { return }
@@ -269,6 +316,8 @@ func keychain(_ value: Data? = nil) -> Data? {
         pendingText.removeValue(forKey: false)
         messages = []
         clearVoiceCache()
+        chatMedia = [:]
+        try? FileManager.default.removeItem(at: chatMediaDirectory)
         replyTargets = [:]
         URLCache.shared.removeAllCachedResponses()
     }
