@@ -30,7 +30,7 @@ func normalizeCity(c City) (City,error) {
             // Normalize only the conventional city suffix, not county/district
             // names: never infer a parent prefecture from an ambiguous name.
             name:=fields[2]
-            if !strings.HasSuffix(name,"市") && !strings.HasSuffix(name,"县") && !strings.HasSuffix(name,"区") && !strings.HasSuffix(name,"州") && !strings.HasSuffix(name,"盟") && !strings.HasSuffix(name,"地区") {fields[2]=name+"市"}
+            if !strings.HasSuffix(name,"市") && !strings.HasSuffix(name,"县") && !strings.HasSuffix(name,"区") && !strings.HasSuffix(name,"自治州") && !strings.HasSuffix(name,"盟") && !strings.HasSuffix(name,"地区") {fields[2]=name+"市"}
         }
     }
     c.ID=strings.Join(fields,"/")

@@ -57,3 +57,17 @@ func TestCityLightingAndRevocation(t *testing.T) {
     if err!=nil||len(rows)!=1||rows[0][0]!="2021-05-01"{t.Fatalf("history correction failed: %v %v",rows,err)}
     if err=importCity(db,City{ID:"CN/浙江省/宁波市",Name:"宁波市",First:"not-a-date"});err==nil{t.Fatal("invalid history date accepted")}
 }
+
+func TestNormalizeCitySuffix(t *testing.T) {
+    cases := map[string]string{
+        "CN/浙江省/杭州":"CN/浙江省/杭州市",
+        "CN/江苏省/苏州":"CN/江苏省/苏州市",
+        "CN/广东省/广州":"CN/广东省/广州市",
+        "CN/浙江省/杭州市":"CN/浙江省/杭州市",
+        "CN/云南省/大理白族自治州":"CN/云南省/大理白族自治州",
+    }
+    for input,want:=range cases {
+        c,err:=normalizeCity(City{ID:input,Name:"city"})
+        if err!=nil||c.ID!=want {t.Errorf("%s: got %s want %s (%v)",input,c.ID,want,err)}
+    }
+}
