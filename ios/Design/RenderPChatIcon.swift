@@ -16,7 +16,10 @@ ctx.scaleBy(x: 1, y: -1)
 func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGColor {
     CGColor(red: r/255, green: g/255, blue: b/255, alpha: 1)
 }
-let colors = [color(51,225,100), color(12,196,76), color(2,161,65)]
+let isTestCopy = ProcessInfo.processInfo.environment["PCHAT_TEST_COPY"] == "1"
+let colors = isTestCopy
+    ? [color(176,140,224), color(139,100,196), color(105,68,165)]
+    : [color(51,225,100), color(12,196,76), color(2,161,65)]
 let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: [0,0.48,1])!
 ctx.drawLinearGradient(gradient, start: CGPoint(x:512,y:0), end: CGPoint(x:512,y:1024), options: [.drawsBeforeStartLocation,.drawsAfterEndLocation])
 let path = CGMutablePath()
