@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,6 +35,7 @@ type Server struct {
 	tokens [2]string
 	dir    string
 	events eventHub
+	cityMu sync.Mutex
 	push *pushService
 }
 
@@ -214,31 +216,6 @@ func (s *Server) media(w http.ResponseWriter, r *http.Request, user string) {
 	}
 	fail(w, 405, "method")
 }
-func (s *Server) presence(w http.ResponseWriter, r *http.Request, user string) {
-	if r.Method != "POST" {
-		fail(w, 405, "method")
-		return
-	}
-	var c City
-	if !decode(w, r, &c) {
-		return
-	}
-	if c.ID == "" || c.Name == "" || len(c.ID) > 160 || len(c.Name) > 160 {
-		fail(w, 400, "invalid city")
-		return
-	}
-	t := strconv.FormatInt(time.Now().Unix(), 10)
-	if _, e := s.db.query("INSERT INTO presence(author,city,name,seen) VALUES(?,?,?,?) ON CONFLICT(author) DO UPDATE SET city=excluded.city,name=excluded.name,seen=excluded.seen", user, c.ID, c.Name, t); e != nil {
-		fail(w, 500, "storage")
-		return
-	}
-	if _, e := s.db.query("INSERT OR IGNORE INTO cities(id,name,first,source) SELECT a.city,a.name,?, 'automatic' FROM presence a JOIN presence b ON a.city=b.city AND a.author<>b.author WHERE a.author=? AND a.seen>=? AND b.seen>=?", now(), user, strconv.FormatInt(time.Now().Unix()-1800, 10), strconv.FormatInt(time.Now().Unix()-1800, 10)); e != nil {
-		fail(w, 500, "storage")
-		return
-	}
-	s.events.publish()
-	write(w, map[string]string{"status": "ok"})
-}
 func (s *Server) cities(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		fail(w, 405, "method")
@@ -320,12 +297,7 @@ func main() {
 			log.Fatal(e)
 		}
 		for _, c := range cs {
-			if c.ID == "" || c.Name == "" {
-				log.Fatal("missing city id/name")
-			}
-			if _, e = db.query("INSERT OR IGNORE INTO cities(id,name,first,source) VALUES(?,?,?,?)", c.ID, c.Name, c.First, "historical"); e != nil {
-				log.Fatal(e)
-			}
+			if e = importCity(db, c); e != nil { log.Fatal(e) }
 		}
 		fmt.Println("Imported historical cities:", len(cs))
 		return

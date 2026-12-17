@@ -180,13 +180,60 @@ func keychain(_ value: Data? = nil) -> Data? {
     func report(_ c:City) async { do { _ = try await request("/v1/presence",method:"POST",body:JSONEncoder().encode(c)); await refresh() } catch {self.error = "城市同步失败。"} }
 }
 @MainActor final class Locator: NSObject, ObservableObject, CLLocationManagerDelegate {
-    let manager = CLLocationManager(); var onCity: ((City)->Void)?
-    override init(){super.init();manager.delegate = self; manager.desiredAccuracy = kCLLocationAccuracyKilometer}
-    func locate(){ if manager.authorizationStatus == .notDetermined {manager.requestWhenInUseAuthorization()} else if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {manager.requestLocation()} }
-    nonisolated func locationManagerDidChangeAuthorization(_ manager:CLLocationManager){Task{@MainActor in self.locateIfAuthorized()}}
-    private func locateIfAuthorized(){if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {manager.requestLocation()}}
-    nonisolated func locationManager(_ manager:CLLocationManager,didFailWithError error:Error){}
-    nonisolated func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]){guard let loc=locations.last else{return};Task{@MainActor in if let p = try? await CLGeocoder().reverseGeocodeLocation(loc,preferredLocale:Locale(identifier:"zh_CN")).first, let name=p.locality {let id=[p.isoCountryCode ?? "",p.administrativeArea ?? "",name].joined(separator:"/"); self.onCity?(City(id:id,name:name,first:"",source:"automatic"))}}}
+    private let manager = CLLocationManager()
+    private let geocoder = CLGeocoder()
+    private var active = false
+    private var revision = 0
+    var onCity: ((City) -> Void)?
+    var onRevoked: (() -> Void)?
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyKilometer
+    }
+    func locate() {
+        active = true
+        switch manager.authorizationStatus {
+        case .notDetermined: manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways: manager.requestLocation()
+        case .denied, .restricted: onRevoked?()
+        @unknown default: break
+        }
+    }
+    func stop() {
+        active = false
+        revision += 1
+        manager.stopUpdatingLocation()
+        geocoder.cancelGeocode()
+    }
+    private var authorized: Bool {
+        manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways
+    }
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor in
+            guard self.active else { return }
+            if self.authorized { self.manager.requestLocation() }
+            else if self.manager.authorizationStatus != .notDetermined {
+                self.stop()
+                self.onRevoked?()
+            }
+        }
+    }
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let loc = locations.last, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 15000,
+              abs(loc.timestamp.timeIntervalSinceNow) <= 120 else { return }
+        Task { @MainActor in
+            guard self.active, self.authorized else { return }
+            self.revision += 1
+            let revision = self.revision
+            self.geocoder.cancelGeocode()
+            guard let p = try? await self.geocoder.reverseGeocodeLocation(loc, preferredLocale: Locale(identifier: "zh_CN")).first,
+                  let country = p.isoCountryCode, let area = p.administrativeArea, let name = p.locality,
+                  self.active, self.authorized, revision == self.revision else { return }
+            self.onCity?(City(id: [country, area, name].joined(separator: "/"), name: name, first: "", source: "automatic"))
+        }
+    }
 }
 @MainActor final class PushDelegate: NSObject, UIApplicationDelegate, ObservableObject {
     @Published var token = ""
@@ -217,7 +264,30 @@ func keychain(_ value: Data? = nil) -> Data? {
 struct Root: View {
     @EnvironmentObject var push: PushDelegate
     @EnvironmentObject var store:Store; @Environment(\.scenePhase) var scene; @State private var tab=0; @StateObject private var locator=Locator(); @AppStorage("cityEnabled") private var cityEnabled=false
-    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{Chat()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints()}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; locator.onCity={city in guard cityEnabled else{return}; Task{await store.report(city)}}; if cityEnabled {locator.locate()}; await store.liveSync()}
+    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{Chat()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints().environmentObject(locator)}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; await store.liveSync()}
+        .task(id: "city-\(scene)-\(store.credentials?.user ?? "")-\(cityEnabled)") {
+            guard scene == .active, store.credentials != nil else { locator.stop(); return }
+            locator.onCity = { city in
+                guard UserDefaults.standard.bool(forKey: "cityEnabled") else { return }
+                Task { await store.report(city) }
+            }
+            locator.onRevoked = {
+                cityEnabled = false
+            }
+            guard cityEnabled else {
+                locator.stop()
+                // Retry revocation on network failure while the app is active.
+                while !Task.isCancelled {
+                    do { _ = try await store.request("/v1/presence", method: "DELETE"); return }
+                    catch { try? await Task.sleep(for: .seconds(15)) }
+                }
+                return
+            }
+            while !Task.isCancelled {
+                locator.locate()
+                try? await Task.sleep(for: .seconds(300))
+            }
+        }
         .task(id: "\(scene)-\(store.credentials?.user ?? "")") {
             guard scene == .active, store.credentials != nil else { return }
             if !(await push.activate()), !Task.isCancelled {
@@ -609,10 +679,12 @@ struct Daily: View {
 struct Footprints: View {
     @EnvironmentObject var store: Store
     @State private var pins: [CityPin] = []
+    @State private var cityCenters: [String: CLLocationCoordinate2D] = [:]
+    @State private var mapInitialized = false
     @State private var position: MapCameraPosition = .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 34.5, longitude: 104), span: MKCoordinateSpan(latitudeDelta: 45, longitudeDelta: 55)))
     @State private var selectedCity: City?
     @AppStorage("cityEnabled") private var cityEnabled = false
-    @StateObject private var locator = Locator()
+    @EnvironmentObject private var locator: Locator
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
@@ -624,7 +696,7 @@ struct Footprints: View {
                                 selectedCity = store.cities.first { $0.id == pin.id }
                             } label: {
                                 ZStack {
-                                    Circle().fill(gold.opacity(0.20)).frame(width: 32, height: 32)
+                                    Circle().fill(gold.opacity(0.20)).frame(width: 32, height: 32).blur(radius: 4)
                                     Circle().fill(gold.opacity(0.55)).frame(width: 20, height: 20)
                                     Circle().fill(gold).frame(width: 10, height: 10).overlay(Circle().stroke(.white, lineWidth: 1.5))
                                 }
@@ -632,7 +704,7 @@ struct Footprints: View {
                         }
                     }
                 }
-                .mapStyle(.standard(elevation: .flat, pointsOfInterest: .excludingAll, showsTraffic: false))
+                .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll, showsTraffic: false))
                 .frame(height: 310)
                 .clipShape(RoundedRectangle(cornerRadius: 20))
                 HStack {
@@ -669,9 +741,8 @@ struct Footprints: View {
                     Text("第一座共同城市，等你们点亮。").font(.subheadline).foregroundStyle(quiet).frame(maxWidth: .infinity).padding(.vertical, 16)
                 }
                 Toggle("授权同城点亮", isOn: $cityEnabled).tint(sage)
-                    .onChange(of: cityEnabled) { _, enabled in if enabled { updateCity() } }
                 if cityEnabled {
-                    Button("更新当前城市", action: updateCity).font(.footnote).foregroundStyle(forest)
+                    Button("更新当前城市") { locator.locate() }.font(.footnote).foregroundStyle(forest)
                 }
             }.padding(16)
         }
@@ -688,21 +759,25 @@ struct Footprints: View {
             var result: [CityPin] = []
             for city in store.cities {
                 if Task.isCancelled { return }
+                if let coordinate = cityCenters[city.id] {
+                    result.append(CityPin(id: city.id, name: city.name, coordinate: coordinate))
+                    continue
+                }
                 let address = city.id.contains("/") ? city.id.replacingOccurrences(of: "/", with: " ") : city.name
-                if let p = try? await CLGeocoder().geocodeAddressString(address).first, let coordinate = p.location?.coordinate {
+                if let p = try? await CLGeocoder().geocodeAddressString(address).first, let coordinate = p.location?.coordinate, !Task.isCancelled {
+                    cityCenters[city.id] = coordinate
                     result.append(CityPin(id: city.id, name: city.name, coordinate: coordinate))
                 }
             }
             guard !Task.isCancelled else { return }
             pins = result
+            if !mapInitialized, !result.isEmpty {
+                mapInitialized = true
+                if result.count == 1, let coordinate = result.first?.coordinate {
+                    position = .region(MKCoordinateRegion(center: coordinate, span: MKCoordinateSpan(latitudeDelta: 8, longitudeDelta: 8)))
+                } else { position = .automatic }
+            }
         }
-    }
-    private func updateCity() {
-        locator.onCity = { c in
-            guard cityEnabled else { return }
-            Task { await store.report(c) }
-        }
-        locator.locate()
     }
 }
 struct CityPin: Identifiable { var id: String; var name: String; var coordinate: CLLocationCoordinate2D }
