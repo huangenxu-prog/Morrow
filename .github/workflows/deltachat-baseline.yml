@@ -78,6 +78,29 @@ jobs:
           print(device['name'],device['udid'])
           with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('udid='+device['udid']+'\n')
           PY
+      - name: Preserve Rust toolchain PATH inside upstream Xcode build phase
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('scripts/build-core.sh')
+          src=p.read_text()
+          old='export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"\nexport PATH="$HOME/.cargo/bin:$PATH"'
+          new='export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:$PATH"'
+          assert src.count(old)==1, "Unexpected upstream PATH setup"
+          src=src.replace(old,new,1)
+          p.write_text(src)
+          PY
+          bash -n scripts/build-core.sh
+          git diff --check
+          git diff -- scripts/build-core.sh | tee ../evidence/build-path.patch
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:$PATH"
+          command -v rustc
+          command -v rustup
+          command -v cargo
+          command -v cargo-lipo
+          rustc +"$(cat rust-toolchain)" --version
       - name: Build and test original Delta Chat
         working-directory: upstream
         run: |
