@@ -30,6 +30,7 @@ func keychain(_ value: Data? = nil) -> Data? {
     @Published var credentials: Credentials? = keychain().flatMap { try? JSONDecoder().decode(Credentials.self,from:$0) }
     @Published var messages: [Entry] = []; @Published var posts: [FeedPost] = []; @Published var cities: [City] = []; @Published var error = ""
     @Published var busy = false
+    @Published var profiles: [PersonProfile] = []
     private var generation = 0
     private var refreshSerial = 0
     private var appliedSerial = 0
@@ -52,6 +53,40 @@ func keychain(_ value: Data? = nil) -> Data? {
         var r = URLRequest(url:url); r.httpMethod = method; r.setValue("Bearer \(c.token)",forHTTPHeaderField:"Authorization"); r.setValue(contentType,forHTTPHeaderField:"Content-Type"); r.httpBody = body
         let (data,response) = try await session.data(for:r); guard let http = response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {throw URLError(.badServerResponse)}; return data
     }
+    func displayName(_ id: String) -> String {
+        if let p = profiles.first(where: { $0.id == id }), !p.name.isEmpty { return p.name }
+        return id == credentials?.user ? "我" : "对方"
+    }
+    private func applyProfiles(_ snapshot: ProfileSnapshot, for token: String) {
+        guard let c = credentials, c.token == token,
+              ["1", "2"].contains(snapshot.me),
+              snapshot.profiles.count == 2, Set(snapshot.profiles.map(\.id)) == Set(["1", "2"]) else { return }
+        profiles = snapshot.profiles
+        if c.user != snapshot.me {
+            configure(Credentials(endpoint: c.endpoint, token: c.token, user: snapshot.me))
+        }
+    }
+    func refreshProfiles() async {
+        guard let token = credentials?.token else { return }
+        if let data = try? await request("/v1/profiles"),
+           let result = try? JSONDecoder().decode(ProfileSnapshot.self, from: data),
+           !Task.isCancelled {
+            applyProfiles(result, for: token)
+        }
+    }
+    func saveProfile(name: String, avatar: String) async throws {
+        guard let token = credentials?.token else { throw URLError(.userAuthenticationRequired) }
+        let body = try JSONEncoder().encode(["name": name, "avatar": avatar])
+        let result = try JSONDecoder().decode(ProfileSnapshot.self, from: await request("/v1/profiles", method: "POST", body: body))
+        applyProfiles(result, for: token)
+    }
+    func uploadChatData(_ data: Data, kind: String) async throws -> String {
+        guard !data.isEmpty, data.count <= 50 * 1024 * 1024,
+              ["image", "video"].contains(kind) else { throw URLError(.dataLengthExceedsMaximum) }
+        let reply = try JSONDecoder().decode([String: String].self, from: await request("/v1/media?kind=\(kind)", method: "POST", body: data, contentType: "application/octet-stream"))
+        guard let id = reply["id"], id.count == 32 else { throw URLError(.cannotParseResponse) }
+        return id
+    }
     func refresh(silent: Bool = false) async {
         guard credentials != nil else { return }
         let g = generation
@@ -73,6 +108,7 @@ func keychain(_ value: Data? = nil) -> Data? {
             messages = staged
             messageCursor = next
             lastKnownSequence = max(lastKnownSequence, next)
+            await refreshProfiles()
             // A feed or city failure must never block committed chat history.
             if let data = try? await request("/v1/feed"), let p = try? JSONDecoder().decode([FeedPost].self, from: data),
                !Task.isCancelled, g == generation, serial == appliedSerial { posts = p }
@@ -259,12 +295,12 @@ func keychain(_ value: Data? = nil) -> Data? {
 @main struct MorrowApp: App {
     @StateObject private var store=Store()
     @UIApplicationDelegateAdaptor(PushDelegate.self) private var push
-    var body: some Scene { WindowGroup { Root().environmentObject(store).environmentObject(push).tint(ink).preferredColorScheme(.light) } }
+    var body: some Scene { WindowGroup { Root().environmentObject(store).environmentObject(push).tint(Color(red: 0.145, green: 0.827, blue: 0.4)).preferredColorScheme(.light) } }
 }
 struct Root: View {
     @EnvironmentObject var push: PushDelegate
     @EnvironmentObject var store:Store; @Environment(\.scenePhase) var scene; @State private var tab=0; @StateObject private var locator=Locator(); @AppStorage("cityEnabled") private var cityEnabled=false
-    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{Chat()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints().environmentObject(locator)}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; await store.liveSync()}
+    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{PChatConversation()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"leaf")}.tag(1); NavigationStack{Footprints().environmentObject(locator)}.tabItem{Label("时光",systemImage:"mappin.and.ellipse")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; await store.liveSync()}
         .task(id: "city-\(scene)-\(store.credentials?.user ?? "")-\(cityEnabled)") {
             guard scene == .active, store.credentials != nil else { locator.stop(); return }
             locator.onCity = { city in
@@ -302,9 +338,9 @@ struct Root: View {
                 do { _ = try await store.request("/v1/push/device", method:"POST", body:data); return }
                 catch { try? await Task.sleep(for: .seconds(15)) }
             }
-        }.alert("朝暮",isPresented:Binding(get:{!store.error.isEmpty},set:{if !$0{store.error=""}})){Button("好",role:.cancel){store.error=""}}message:{Text(store.error)} }
+        }.alert("PChat",isPresented:Binding(get:{!store.error.isEmpty},set:{if !$0{store.error=""}})){Button("好",role:.cancel){store.error=""}}message:{Text(store.error)} }
 }
-struct Setup: View { @EnvironmentObject var store:Store; @State var endpoint=""; @State var token=""; @State var user="1"; var body:some View { Form {Section("朝暮 · Morrow") {Text("仅首次设备配置，不开放注册。") ; TextField("HTTPS 服务地址",text:$endpoint).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField("设备访问密钥",text:$token); Picker("设备",selection:$user){Text("我的设备").tag("1");Text("她的设备").tag("2")}; Button("进入朝暮"){store.configure(Credentials(endpoint:endpoint,token:token,user:user));Task{await store.refresh()}}.disabled(!endpoint.hasPrefix("https://") || token.count<32)}}.scrollContentBackground(.hidden).background(paper)} }
+struct Setup: View { @EnvironmentObject var store:Store; @State var endpoint=""; @State var token=""; @State var user="1"; var body:some View { Form {Section("PChat") {Text("仅首次设备配置，不开放注册。") ; TextField("HTTPS 服务地址",text:$endpoint).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField("设备访问密钥",text:$token); Picker("设备",selection:$user){Text("我的设备").tag("1");Text("她的设备").tag("2")}; Button("进入 PChat"){store.configure(Credentials(endpoint:endpoint,token:token,user:user));Task{await store.refresh()}}.disabled(!endpoint.hasPrefix("https://") || token.count<32)}}.scrollContentBackground(.hidden).background(paper)} }
 // MARK: - Approved visual system
 private let warmPaper = Color(red: 249/255, green: 247/255, blue: 241/255)
 private let forest = Color(red: 58/255, green: 79/255, blue: 61/255)
@@ -325,12 +361,10 @@ private struct PageHeading: View {
     }
 }
 private struct Avatar: View {
+    @EnvironmentObject var store: Store
     let mine: Bool
     var body: some View {
-        Circle().fill(mine ? sage : leaf)
-            .overlay { Text(mine ? "我" : "你").font(.system(size: 13, weight: .medium)).foregroundStyle(mine ? Color.white : forest) }
-            .frame(width: 34, height: 34)
-            .accessibilityHidden(true)
+        PChatAvatar(id: mine ? (store.credentials?.user ?? "1") : (store.credentials?.user == "1" ? "2" : "1"))
     }
 }
 private func shortTime(_ value: String) -> String {
@@ -554,7 +588,7 @@ struct Daily: View {
                         HStack(spacing: 9) {
                             Avatar(mine: mine)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(mine ? "我" : "你").font(.subheadline.weight(.semibold)).foregroundStyle(forest)
+                                Text(store.displayName(post.author)).font(.subheadline.weight(.semibold)).foregroundStyle(forest)
                                 Text(shortTime(post.created)).font(.caption2).foregroundStyle(quiet)
                             }
                             Spacer()
@@ -588,7 +622,7 @@ struct Daily: View {
                         if !post.comments.isEmpty {
                             VStack(alignment: .leading, spacing: 7) {
                                 ForEach(post.comments) { comment in
-                                    Text((comment.author == store.credentials?.user ? "我：" : "你：") + comment.text).foregroundStyle(.primary)
+                                    Text(store.displayName(comment.author) + "：" + comment.text).foregroundStyle(.primary)
                                 }
                             }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(10).background(leaf.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
