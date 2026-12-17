@@ -6,6 +6,12 @@ settings:
   base:
     SWIFT_VERSION: '5.0'
 packages:
+  MessageKit:
+    url: https://github.com/MessageKit/MessageKit.git
+    exactVersion: 4.3.0
+  InputBarAccessoryView:
+    url: https://github.com/nathantannar4/InputBarAccessoryView.git
+    exactVersion: 6.5.0
   ExyteChat:
     url: https://github.com/exyte/Chat.git
     exactVersion: 3.3.7
@@ -18,6 +24,10 @@ targets:
     platform: iOS
     sources: [Morrow]
     dependencies:
+      - package: MessageKit
+        product: MessageKit
+      - package: InputBarAccessoryView
+        product: InputBarAccessoryView
       - package: ExyteChat
         product: ExyteChat
       - package: Kingfisher
