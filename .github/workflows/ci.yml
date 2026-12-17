@@ -19,6 +19,7 @@ jobs:
         working-directory: server
       - run: python3 smoke_test.py
         working-directory: server
+      - run: python3 deploy/test_backup.py
   ios:
     runs-on: macos-15
     steps:

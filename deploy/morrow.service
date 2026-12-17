@@ -1,0 +1,26 @@
+[Unit]
+Description=Morrow private messaging server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=morrow
+Group=morrow
+WorkingDirectory=/opt/morrow
+EnvironmentFile=/etc/morrow/server.env
+ExecStart=/opt/morrow/bin/morrow
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/morrow/data
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
