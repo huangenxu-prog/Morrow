@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as d:
         assert call('/v1/messages?after=0')['items'][0]['body']=='朝暮'
         assert dict(id=reply,replyTo=original) in call('/v1/messages/replies')
         assert reply in call('/v1/messages/read','b'*40)['readByPeer']
-        profiles=call('/v1/profiles','b'*40')
+        profiles=call('/v1/profiles','b'*40)
         assert profiles['me']=='2' and len(profiles['profiles'])==2
         assert profiles['profiles'][0]['avatar']==image
         assert call('/v1/media/'+voice_id,'b'*40,raw=True)==b'audio-transport-fixture'
