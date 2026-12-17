@@ -51,6 +51,46 @@ with tempfile.TemporaryDirectory() as d:
         for invalid in ('-1','bad',''):
             try:call('/v1/messages?after='+invalid);raise AssertionError('cursor')
             except urllib.error.HTTPError as e:assert e.code==400
+        # Verify v1.0 additive data survives an actual process restart and snapshot.
+        original = 'message-000000001'
+        reply = 'reply-upgrade-000001'
+        image = call('/v1/media?kind=image',data=b'profile-image-fixture')['id']
+        call('/v1/profiles',data=dict(name='User One',avatar=image))
+        call('/v1/profiles','b'*40,dict(name='User Two',avatar=''))
+        call('/v1/messages','b'*40,dict(id=reply,kind='text',body='reply',replyTo=original))
+        call('/v1/messages/read',data=dict(id=reply))
+        voice_id=call('/v1/media?kind=audio',data=b'audio-transport-fixture')['id']
+        voice_body=json.dumps(dict(media=voice_id,duration=2.5,samples=[0.1,0.8]))
+        call('/v1/messages',data=dict(id='audio-upgrade-000001',kind='audio',body=voice_body))
+        p.terminate();p.wait()
+        p=subprocess.Popen([str(exe)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        for _ in range(30):
+            try:call('/healthz');break
+            except OSError:time.sleep(.1)
+        assert call('/v1/messages?after=0')['items'][0]['body']=='朝暮'
+        assert dict(id=reply,replyTo=original) in call('/v1/messages/replies')
+        assert reply in call('/v1/messages/read','b'*40)['readByPeer']
+        profiles=call('/v1/profiles','b'*40')
+        assert profiles['me']=='2' and len(profiles['profiles'])==2
+        assert profiles['profiles'][0]['avatar']==image
+        assert call('/v1/media/'+voice_id,'b'*40,raw=True)==b'audio-transport-fixture'
+        snapshot=pathlib.Path(d).parent / (pathlib.Path(d).name+'-snapshot')
+        restored=pathlib.Path(d).parent / (pathlib.Path(d).name+'-restored')
+        import shutil
+        try:
+            backup=root.parent/'deploy'/'backup.py'
+            subprocess.run(['python3',str(backup),'backup',d,str(snapshot)],check=True)
+            subprocess.run(['python3',str(backup),'restore',str(snapshot),str(restored)],check=True)
+            with sqlite3.connect(restored/'morrow.sqlite') as db:
+                assert db.execute('SELECT reply_to FROM messages WHERE id=?',(reply,)).fetchone()==(original,)
+                assert db.execute('SELECT name,avatar FROM profiles WHERE id=?',('1',)).fetchone()==('User One',image)
+                assert db.execute('SELECT reader FROM message_reads WHERE message_id=?',(reply,)).fetchone()==('1',)
+                assert db.execute('SELECT body FROM messages WHERE id=?',('audio-upgrade-000001',)).fetchone()==(voice_body,)
+            assert (restored/'media'/voice_id).read_bytes()==b'audio-transport-fixture'
+        finally:
+            shutil.rmtree(snapshot,ignore_errors=True)
+            shutil.rmtree(restored,ignore_errors=True)
+        print('PASS: v1.0 profiles, replies, receipts and audio survive process restart and verified backup/restore')
         print('PASS: sequence pagination, 208 retained rows, cursor clear semantics, incremental catch-up')
         print('PASS: auth, idempotency, two-device sync, local cutoff semantics, media bytes, posts, same-city lighting, historical import, restart persistence')
     finally:p.terminate();p.wait()
