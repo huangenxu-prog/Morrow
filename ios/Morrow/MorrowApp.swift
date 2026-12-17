@@ -31,6 +31,9 @@ func keychain(_ value: Data? = nil) -> Data? {
     @Published var messages: [Entry] = []; @Published var posts: [FeedPost] = []; @Published var cities: [City] = []; @Published var error = ""
     @Published var busy = false
     @Published var profiles: [PersonProfile] = []
+    @Published private(set) var voiceFiles: [String: URL] = [:]
+    private var loadingVoice: Set<String> = []
+    private let voiceDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PChatVoice-" + UUID().uuidString, isDirectory: true)
     @Published private(set) var readByPeer: Set<String> = []
     private var readByMe: Set<String> = []
     private var markingRead: Set<String> = []
@@ -85,10 +88,27 @@ func keychain(_ value: Data? = nil) -> Data? {
     }
     func uploadChatData(_ data: Data, kind: String) async throws -> String {
         guard !data.isEmpty, data.count <= 50 * 1024 * 1024,
-              ["image", "video"].contains(kind) else { throw URLError(.dataLengthExceedsMaximum) }
+              ["image", "video", "audio"].contains(kind), kind != "audio" || data.count <= 10 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
         let reply = try JSONDecoder().decode([String: String].self, from: await request("/v1/media?kind=\(kind)", method: "POST", body: data, contentType: "application/octet-stream"))
         guard let id = reply["id"], id.count == 32 else { throw URLError(.cannotParseResponse) }
         return id
+    }
+    func loadVoice(_ payload: VoiceMessagePayload) async {
+        guard voiceFiles[payload.media] == nil, loadingVoice.insert(payload.media).inserted else { return }
+        defer { loadingVoice.remove(payload.media) }
+        let g = generation
+        do {
+            let data = try await request("/v1/media/\(payload.media)")
+            guard data.count <= 10 * 1024 * 1024, !Task.isCancelled, g == generation else { return }
+            try FileManager.default.createDirectory(at: voiceDirectory, withIntermediateDirectories: true)
+            let file = voiceDirectory.appendingPathComponent(payload.media + ".m4a")
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            voiceFiles[payload.media] = file
+        } catch { /* the message offers an explicit retry */ }
+    }
+    private func clearVoiceCache() {
+        voiceFiles = [:]
+        try? FileManager.default.removeItem(at: voiceDirectory)
     }
     private struct ReadSnapshot: Codable {
         let readByPeer: [String]
@@ -230,6 +250,7 @@ func keychain(_ value: Data? = nil) -> Data? {
         messageCursor = boundary
         pendingText.removeValue(forKey: false)
         messages = []
+        clearVoiceCache()
         URLCache.shared.removeAllCachedResponses()
     }
     func restore() async {
