@@ -1,0 +1,81 @@
+name: PChat Delta Chat upstream baseline
+on:
+  push:
+    branches: [rebuild/pchat-deltachat]
+    paths:
+      - '.github/workflows/deltachat-baseline.yml'
+      - 'deltachat/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deltachat-baseline-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  upstream:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: deltachat/deltachat-ios
+          ref: 889c4b1356244fb4bf9425fa5a1c254dee4b7ae9
+          submodules: recursive
+          persist-credentials: false
+          path: upstream
+      - name: Select upstream-compatible Xcode
+        run: |
+          set -euo pipefail
+          test -d /Applications/Xcode_26.1.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_26.1.app/Contents/Developer
+          xcodebuild -version
+      - name: Install pinned Rust and build tools
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$(cat rust-toolchain)"
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          cargo install cargo-lipo --locked
+          rustc --version
+          pod --version
+      - name: Resolve locked native dependencies
+        working-directory: upstream
+        run: pod install --deployment
+      - name: Record exact source and toolchain
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          mkdir -p ../evidence
+          {
+            git rev-parse HEAD
+            git submodule status --recursive
+            xcodebuild -version
+            rustc --version
+            pod --version
+            shasum -a 256 Podfile.lock
+            xcodebuild -workspace deltachat-ios.xcworkspace -list
+          } | tee ../evidence/baseline.txt
+      - name: Resolve available simulator
+        id: simulator
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          devices=json.loads(subprocess.check_output(['xcrun','simctl','list','devices','available','-j']))['devices']
+          candidates=[d for runtime, ds in devices.items() if 'iOS' in runtime for d in ds if d.get('isAvailable') and d['name'].startswith('iPhone')]
+          if not candidates: raise SystemExit('No available iPhone simulator')
+          device=next((d for d in candidates if d['name']=='iPhone SE (3rd generation)'),candidates[0])
+          print(device['name'],device['udid'])
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('udid='+device['udid']+'\n')
+          PY
+      - name: Build and test original Delta Chat
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          xcodebuild -workspace deltachat-ios.xcworkspace -scheme deltachat-ios -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' -resultBundlePath ../evidence/DeltaChat.xcresult CODE_SIGNING_ALLOWED=NO test 2>&1 | tee ../evidence/xcodebuild.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DeltaChat-upstream-baseline-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
