@@ -79,7 +79,7 @@ func (p *apnsProvider) jwt() (string,error) {
 func (p *apnsProvider) send(token string) (int,error) {
     jwt,err := p.jwt()
     if err != nil { return 0,err }
-    payload := []byte("{\"aps\":{\"alert\":{\"title\":\"朝暮\",\"body\":\"收到一条新消息\"},\"sound\":\"default\"}}")
+    payload := []byte("{\"aps\":{\"alert\":{\"title\":\"PChat\",\"body\":\"收到一条新消息\"},\"sound\":\"default\"}}")
     req,err := http.NewRequest(http.MethodPost,p.host+"/3/device/"+token,bytes.NewReader(payload))
     if err != nil { return 0,err }
     req.Header.Set("Authorization","bearer "+jwt)
@@ -113,12 +113,24 @@ func (p *pushService) enqueue(sender string) {
     }
 }
 func (p *pushService) run() {
-    for recipient := range p.queue { p.deliver(recipient) }
+    for recipient := range p.queue { p.deliverWithRetry(recipient,time.Sleep) }
 }
 func (p *pushService) deliver(recipient string) {
+    p.deliverOnce(recipient)
+}
+
+// APNs delivery is best-effort. Retry transient failures only, using the
+// current registered token on each attempt. Never retry invalid credentials.
+func (p *pushService) deliverWithRetry(recipient string, pause func(time.Duration)) {
+    for attempt:=0;attempt<3;attempt++ {
+        if !p.deliverOnce(recipient) {return}
+        if attempt<2 {pause(time.Duration(1<<attempt)*time.Second)}
+    }
+}
+func (p *pushService) deliverOnce(recipient string) bool {
     rows,err := p.db.query("SELECT token FROM push_devices WHERE author=?",recipient)
-    if err != nil { log.Print("APNs token lookup failed"); return }
-    if len(rows) == 0 { return }
+    if err != nil { log.Print("APNs token lookup failed"); return false }
+    if len(rows) == 0 { return false }
     token := rows[0][0]
     status,err := p.send(token)
     if status == 410 {
@@ -126,10 +138,17 @@ func (p *pushService) deliver(recipient string) {
         _,_ = p.db.query("DELETE FROM push_devices WHERE author=? AND token=?",recipient,token)
     }
     if err != nil { log.Printf("APNs delivery failed: status=%d",status) }
+    return err!=nil && (status==0 || status==429 || status>=500 && status<=599)
 }
 
 func (s *Server) pushDevice(w http.ResponseWriter,r *http.Request,user string) {
     switch r.Method {
+    case "GET":
+        rows,err:=s.db.query("SELECT token FROM push_devices WHERE author=?",user)
+        if err!=nil {fail(w,500,"storage error");return}
+        // Only reveal the authenticated device registration state, not tokens.
+        write(w,map[string]bool{"registered":len(rows)==1,"enabled":s.push!=nil})
+        return
     case "POST":
         var v struct { Token string }
         if !decode(w,r,&v) { return }
