@@ -53,6 +53,70 @@ def prepare(root):
     src = replace_once(src, 'InitialsBadge(size: 37, accessibilityLabel: String.localized("switch_account"))', 'InitialsBadge(size: 37, accessibilityLabel: String.localized("menu_settings"))', "avatar accessibility")
     src = replace_once(src, "        let unreadMessages = dcAccounts.getFreshMessagesCount(skipCurrent: true)\n        accountButtonAvatar.setUnreadMessageCount(unreadMessages)\n        if unreadMessages > 0 {\n            accountButtonAvatar.accessibilityLabel = \"\\(String.localized(\"switch_account\")): \\(String.localized(stringID: \"n_messages\", parameter: unreadMessages))\"\n        } else {\n            accountButtonAvatar.accessibilityLabel = \"\\(String.localized(\"switch_account\"))\"\n        }", """        accountButtonAvatar.setUnreadMessageCount(0)
         accountButtonAvatar.accessibilityLabel = String.localized("menu_settings")""", "remove multi-account badge")
+    # Store a deliberately chosen, currently verified single peer, scoped to
+    # the selected account. Never bind automatically from an inbound event.
+    src = replace_once(src, "    private weak var timer: Timer?", """    private weak var timer: Timer?
+    private var pchatDidAttemptResume = false
+
+    private var pchatPeerKey: String {
+        return "PChat.boundPeer." + String(dcContext.id) + "." + (dcContext.addr ?? "")
+    }
+
+    private func pchatVerifiedPeer(chatId: Int) -> String? {
+        let chat = dcContext.getChat(chatId: chatId)
+        guard chat.isValid, !chat.isMultiUser, !chat.isSelfTalk, !chat.isDeviceTalk,
+              !chat.isContactRequest, chat.isEncrypted, chat.canSend else { return nil }
+        let peers = chat.getContactIds(dcContext).filter { $0 != Int(DC_CONTACT_ID_SELF) }
+        guard peers.count == 1 else { return nil }
+        let peer = dcContext.getContact(id: peers[0])
+        guard peer.isVerified, !peer.isBlocked, !peer.isBot, !peer.email.isEmpty else { return nil }
+        return peer.email
+    }
+
+    private func pchatOpenSelectedPeer(chatId: Int, highlightedMsg: Int?) {
+        guard !isArchive, let peer = pchatVerifiedPeer(chatId: chatId) else {
+            showChat(chatId: chatId, highlightedMsg: highlightedMsg)
+            return
+        }
+        if let binding = UserDefaults.standard.dictionary(forKey: pchatPeerKey),
+           binding["address"] as? String == peer,
+           binding["chatId"] as? Int == chatId {
+            showChat(chatId: chatId, highlightedMsg: highlightedMsg)
+            return
+        }
+        let alert = UIAlertController(title: "确认专属聊天",
+                                      message: "将此已验证的联系人设为启动时打开的对话？",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "仅打开", style: .cancel) { [weak self] _ in
+            self?.showChat(chatId: chatId, highlightedMsg: highlightedMsg)
+        })
+        alert.addAction(UIAlertAction(title: "确认", style: .default) { [weak self] _ in
+            guard let self, self.pchatVerifiedPeer(chatId: chatId) == peer else { return }
+            UserDefaults.standard.set(["address": peer, "chatId": chatId], forKey: self.pchatPeerKey)
+            self.showChat(chatId: chatId, highlightedMsg: highlightedMsg)
+        })
+        present(alert, animated: true)
+    }
+
+    private func pchatResumeBoundPeer() {
+        guard !isArchive, !pchatDidAttemptResume,
+              navigationController?.topViewController === self,
+              presentedViewController == nil,
+              !RelayHelper.shared.isForwarding(), !RelayHelper.shared.isSharing() else { return }
+        pchatDidAttemptResume = true
+        guard let binding = UserDefaults.standard.dictionary(forKey: pchatPeerKey),
+              let chatId = binding["chatId"] as? Int,
+              let address = binding["address"] as? String,
+              pchatVerifiedPeer(chatId: chatId) == address else { return }
+        showChat(chatId: chatId, animated: false)
+    }""", "explicit verified peer binding")
+    src = replace_once(src, """        super.viewDidAppear(animated)
+        startTimer()
+    }""", """        super.viewDidAppear(animated)
+        startTimer()
+        pchatResumeBoundPeer()
+    }""", "resume chosen peer on first appearance")
+    src = replace_once(src, "                showChat(chatId: chatId, highlightedMsg: chatData.highlightMsgId)", "                pchatOpenSelectedPeer(chatId: chatId, highlightedMsg: chatData.highlightMsgId)", "bind only explicit chat-list selection")
     path.write_text(src)
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
 
