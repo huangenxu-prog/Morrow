@@ -32,5 +32,25 @@ with tempfile.TemporaryDirectory() as d:
         assert len(call('/v1/cities'))==2
         p.terminate();p.wait();p=subprocess.Popen([str(exe)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);time.sleep(.3)
         assert len(call('/v1/messages'))==2 and len(call('/v1/cities'))==2
+        # Cross the legacy 200-row boundary and simulate a local clear cursor.
+        for i in range(205):
+            call('/v1/messages',data=dict(id=f'history-test-{i:06}',kind='text',body=str(i)))
+        first=call('/v1/messages?after=0','b'*40)
+        assert len(first['items'])==200 and first['more'] and first['next']==200
+        second=call('/v1/messages?after='+str(first['next']),'b'*40)
+        assert len(second['items'])==7 and not second['more'] and second['next']==207
+        ids=[x['id'] for x in first['items']+second['items']]
+        assert len(ids)==len(set(ids))==207
+        clear_cursor=second['next']
+        assert call('/v1/messages?after='+str(clear_cursor))==dict(items=[],next=207,more=False)
+        call('/v1/messages','b'*40,dict(id='after-clear-000001',kind='text',body='new'))
+        new=call('/v1/messages?after='+str(clear_cursor))
+        assert len(new['items'])==1 and new['items'][0]['body']=='new' and new['next']==208
+        assert len(call('/v1/messages?after=0','b'*40)['items'])==200
+        assert len(call('/v1/messages','b'*40))==200  # legacy API unchanged
+        for invalid in ('-1','bad',''):
+            try:call('/v1/messages?after='+invalid);raise AssertionError('cursor')
+            except urllib.error.HTTPError as e:assert e.code==400
+        print('PASS: sequence pagination, 208 retained rows, cursor clear semantics, incremental catch-up')
         print('PASS: auth, idempotency, two-device sync, local cutoff semantics, media bytes, posts, same-city lighting, historical import, restart persistence')
     finally:p.terminate();p.wait()
