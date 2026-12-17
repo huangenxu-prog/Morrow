@@ -52,3 +52,9 @@ macOS 安装 Xcode 与 XcodeGen 后，在 ios 目录依次执行 `bash prepare-a
 - iOS 通过系统通知授权及 UIApplicationDelegate 获取真实设备 token，向经过双身份鉴权的 /v1/push/device 登记；拒绝通知时尝试撤销登记。前台仍走 WebSocket。
 - 部署环境：MORROW_APNS_KEY_PATH（服务器上的 .p8 文件）、MORROW_APNS_TEAM_ID、MORROW_APNS_KEY_ID、MORROW_APNS_TOPIC（与实际签名 Bundle ID 一致）、MORROW_APNS_ENV（development 或 production）。客户端签名的 MORROW_APNS_ENV 必须与描述文件一致。未设置 KEY_PATH 时不启用推送，其他功能正常。勿将密钥放入仓库。
 - APNs 使用有界内存队列，属于尽力投递，进程重启或网络错误可能丢失提醒；聊天本身仍保存在 SQLite，重连补齐。未签名模拟器构建无法证明真实推送可用。本轮需 CI 与双机签名验收，尚未部署。
+
+## 0.5 日常朋友圈
+- 新接口 /v1/feed 支持文字与最多9张图片/视频同一动态发布、双身份点赞/取消点赞、评论。旧 /v1/posts 仍保留，旧数据在新 feed 中可读；服务器不删除历史，当前日常页面显示最近200条。
+- SwiftUI 保留原卡片设计；发布失败保留当前草稿、已上传媒体ID和发布ID，允许重试。评论同次重试复用ID；草稿不跨进程持久化。媒体限每项50 MB，尚无上传总量配额和孤立媒体回收。
+- 消息增量同步先提交本机状态，再尝试刷新日常/时光，避免非核心页面错误阻断聊天。
+- 0.4 Actions #5 已通过；0.5 新增 feed 端点及身份、兼容旧数据、点赞取消、重复评论回归测试，等待 CI。APNs 尚未完成真机验证。时光地图和定位逻辑本轮未更改。

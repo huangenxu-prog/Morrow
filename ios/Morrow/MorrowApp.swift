@@ -12,6 +12,12 @@ private let ink = Color(red: 83/255, green: 107/255, blue: 86/255)
 private let paper = Color(red: 245/255, green: 247/255, blue: 242/255)
 private let leaf = Color(red: 216/255, green: 229/255, blue: 214/255)
 struct Entry: Codable, Identifiable { var id: String; var author: String; var kind: String; var body: String; var created: String }
+struct FeedMedia: Codable, Identifiable { var id: String; var kind: String }
+struct FeedComment: Codable, Identifiable { var id: String; var author: String; var text: String; var created: String }
+struct FeedPost: Codable, Identifiable { var id: String; var author: String; var created: String; var text: String; var media: [FeedMedia]; var likes: [String]; var comments: [FeedComment] }
+struct FeedDraft: Codable { var id: String; var text: String; var media: [FeedMedia] }
+struct LikeInput: Codable { var post: String; var liked: Bool }
+struct CommentInput: Codable { var id: String; var post: String; var text: String }
 struct MessagePage: Codable { var items: [Entry]; var next: Int64; var more: Bool }
 struct City: Codable, Identifiable { var id: String; var name: String; var first: String; var source: String }
 struct Credentials: Codable { var endpoint: String; var token: String; var user: String }
@@ -22,7 +28,7 @@ func keychain(_ value: Data? = nil) -> Data? {
 }
 @MainActor final class Store: ObservableObject {
     @Published var credentials: Credentials? = keychain().flatMap { try? JSONDecoder().decode(Credentials.self,from:$0) }
-    @Published var messages: [Entry] = []; @Published var posts: [Entry] = []; @Published var cities: [City] = []; @Published var error = ""
+    @Published var messages: [Entry] = []; @Published var posts: [FeedPost] = []; @Published var cities: [City] = []; @Published var error = ""
     @Published var busy = false
     private var generation = 0
     private var refreshSerial = 0
@@ -62,15 +68,16 @@ func keychain(_ value: Data? = nil) -> Data? {
                 next = page.next
                 if !page.more { break }
             } while !Task.isCancelled
-            let p = try JSONDecoder().decode([Entry].self, from: await request("/v1/posts"))
-            let c = try JSONDecoder().decode([City].self, from: await request("/v1/cities"))
             guard !Task.isCancelled, g == generation, serial > appliedSerial else { return }
             appliedSerial = serial
             messages = staged
             messageCursor = next
             lastKnownSequence = max(lastKnownSequence, next)
-            posts = p
-            cities = c
+            // A feed or city failure must never block committed chat history.
+            if let data = try? await request("/v1/feed"), let p = try? JSONDecoder().decode([FeedPost].self, from: data),
+               !Task.isCancelled, g == generation, serial == appliedSerial { posts = p }
+            if let data = try? await request("/v1/cities"), let c = try? JSONDecoder().decode([City].self, from: data),
+               !Task.isCancelled, g == generation, serial == appliedSerial { cities = c }
         } catch {
             if !silent && !Task.isCancelled { self.error = "同步失败，请检查网络。" }
         }
@@ -123,6 +130,34 @@ func keychain(_ value: Data? = nil) -> Data? {
         } catch { self.error = "发送失败，请重试。"; return false }
     }
     func upload(_ item:PhotosPickerItem, post:Bool) async { guard !busy else {return}; busy = true; defer {busy = false}; do { guard let data = try await item.loadTransferable(type:Data.self), data.count <= 50*1024*1024 else {self.error = "文件读取失败或超过50 MB";return}; let kind = item.supportedContentTypes.contains(where:{$0.conforms(to:.movie)}) ? "video":"image"; let reply = try JSONDecoder().decode([String:String].self,from:await request("/v1/media?kind=\(kind)",method:"POST",body:data,contentType:"application/octet-stream")); guard let id = reply["id"] else {throw URLError(.cannotParseResponse)}; let e = Entry(id:UUID().uuidString,author:"",kind:kind,body:id,created:""); _ = try await request(post ? "/v1/posts":"/v1/messages",method:"POST",body:JSONEncoder().encode(e)); await refresh() } catch {self.error = "媒体发送失败。"} }
+    func uploadFeedMedia(_ item: PhotosPickerItem) async throws -> FeedMedia {
+        guard let data = try await item.loadTransferable(type: Data.self), data.count <= 50 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
+        let kind = item.supportedContentTypes.contains { $0.conforms(to: .movie) } ? "video" : "image"
+        let result = try JSONDecoder().decode([String:String].self, from: await request("/v1/media?kind=\(kind)", method: "POST", body: data, contentType: "application/octet-stream"))
+        guard let id = result["id"] else { throw URLError(.cannotParseResponse) }
+        return FeedMedia(id: id, kind: kind)
+    }
+    func publishFeed(_ draft: FeedDraft) async -> Bool {
+        do {
+            _ = try await request("/v1/feed", method: "POST", body: JSONEncoder().encode(draft))
+            await refresh(silent: true)
+            return true
+        } catch { self.error = "发布失败，请保留草稿重试。"; return false }
+    }
+    func setLike(_ post: FeedPost) async {
+        guard let user = credentials?.user else { return }
+        do {
+            _ = try await request("/v1/feed/like", method: "POST", body: JSONEncoder().encode(LikeInput(post: post.id, liked: !post.likes.contains(user))))
+            await refresh(silent: true)
+        } catch { self.error = "操作失败，请重试。" }
+    }
+    func comment(_ input: CommentInput) async -> Bool {
+        do {
+            _ = try await request("/v1/feed/comment", method: "POST", body: JSONEncoder().encode(input))
+            await refresh(silent: true)
+            return true
+        } catch { self.error = "评论发送失败，请重试。"; return false }
+    }
     func clear() async {
         generation += 1
         // Clear the already-synced history even offline. Unseen server messages
@@ -238,6 +273,7 @@ private func shortTime(_ value: String) -> String {
 struct MediaView: View {
     @EnvironmentObject var store: Store
     var entry: Entry
+    var compact = false
     @State private var image: UIImage?
     @State private var player: AVPlayer?
     @State private var file: URL?
@@ -249,7 +285,7 @@ struct MediaView: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 260, maxHeight: 260)
             } else if let player {
-                VideoPlayer(player: player).frame(width: 240, height: 175)
+                VideoPlayer(player: player).frame(width: compact ? nil : 240, height: compact ? 130 : 175)
             } else {
                 Button {
                     failed = false
@@ -264,7 +300,7 @@ struct MediaView: View {
                                 Text(failed ? "重新加载" : (entry.kind == "video" ? "播放视频" : "加载图片")).font(.caption)
                             }.foregroundStyle(forest)
                         }
-                    }.frame(width: 220, height: 140)
+                    }.frame(width: compact ? nil : 220, height: compact ? 110 : 140)
                 }.buttonStyle(.plain).disabled(loading)
             }
         }
@@ -305,8 +341,9 @@ struct MediaView: View {
 
 struct EntryBody: View {
     var e: Entry
+    var compact = false
     var body: some View {
-        if e.kind == "image" || e.kind == "video" { MediaView(entry: e) }
+        if e.kind == "image" || e.kind == "video" { MediaView(entry: e, compact: compact) }
         else { Text(e.body).textSelection(.enabled) }
     }
 }
@@ -415,7 +452,16 @@ struct Daily: View {
     @EnvironmentObject var store: Store
     @State private var editing = false
     @State private var text = ""
-    @State private var photo: PhotosPickerItem?
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var prepared: [FeedMedia] = []
+    @State private var draftID = UUID().uuidString
+    @State private var sending = false
+    @State private var attempted = false
+    @State private var interactionBusy = false
+    @State private var commentPost: FeedPost?
+    @State private var commentText = ""
+    @State private var commentID = UUID().uuidString
+    private var validDraft: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty }
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
@@ -431,18 +477,52 @@ struct Daily: View {
                     Text("把今天的小事，留在这里。").font(.subheadline).foregroundStyle(quiet)
                         .frame(maxWidth: .infinity).padding(.vertical, 42)
                 }
-                ForEach(store.posts.reversed()) { e in
-                    let mine = e.author == store.credentials?.user
+                ForEach(store.posts.reversed()) { post in
+                    let mine = post.author == store.credentials?.user
+                    let liked = post.likes.contains(store.credentials?.user ?? "")
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 9) {
                             Avatar(mine: mine)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(mine ? "我" : "你").font(.subheadline.weight(.semibold)).foregroundStyle(forest)
-                                Text(shortTime(e.created)).font(.caption2).foregroundStyle(quiet)
+                                Text(shortTime(post.created)).font(.caption2).foregroundStyle(quiet)
                             }
                             Spacer()
                         }
-                        EntryBody(e: e).font(.body).frame(maxWidth: .infinity, alignment: .leading)
+                        if !post.text.isEmpty {
+                            Text(post.text).font(.body).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                        }
+                        if !post.media.isEmpty {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: post.media.count == 1 ? 1 : 2), spacing: 8) {
+                                ForEach(post.media) { media in
+                                    EntryBody(e: Entry(id: media.id, author: post.author, kind: media.kind, body: media.id, created: post.created), compact: true)
+                                        .frame(maxWidth: .infinity)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                            }
+                        }
+                        HStack(spacing: 24) {
+                            Button {
+                                interactionBusy = true
+                                Task { await store.setLike(post); interactionBusy = false }
+                            } label: {
+                                Label(post.likes.isEmpty ? "赞" : String(post.likes.count), systemImage: liked ? "heart.fill" : "heart")
+                            }.disabled(interactionBusy)
+                            Button {
+                                if commentPost?.id != post.id { commentText = ""; commentID = UUID().uuidString }
+                                commentPost = post
+                            } label: {
+                                Label(post.comments.isEmpty ? "评论" : String(post.comments.count), systemImage: "bubble")
+                            }
+                        }.font(.subheadline).foregroundStyle(forest).buttonStyle(.plain)
+                        if !post.comments.isEmpty {
+                            VStack(alignment: .leading, spacing: 7) {
+                                ForEach(post.comments) { comment in
+                                    Text((comment.author == store.credentials?.user ? "我：" : "你：") + comment.text).foregroundStyle(.primary)
+                                }
+                            }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10).background(leaf.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+                        }
                     }
                     .padding(15)
                     .background(.white, in: RoundedRectangle(cornerRadius: 19))
@@ -455,28 +535,74 @@ struct Daily: View {
             NavigationStack {
                 Form {
                     Section {
-                        TextField("分享日常…", text: $text, axis: .vertical).lineLimit(3...8)
-                        PhotosPicker(selection: $photo, matching: .any(of: [.images, .videos])) {
-                            Label("选择图片或视频", systemImage: "photo")
-                        }.disabled(store.busy)
+                        TextField("分享日常…", text: $text, axis: .vertical).lineLimit(3...8).disabled(sending || attempted)
+                        PhotosPicker(selection: $photos, maxSelectionCount: 9, matching: .any(of: [.images, .videos])) {
+                            Label(photos.isEmpty ? "选择图片或视频" : "已选 \(photos.count) 项", systemImage: "photo")
+                        }.disabled(sending || attempted)
                     }
-                    Section { Text("当前基础版支持单条文字或媒体发布。").font(.caption).foregroundStyle(.secondary) }
+                    if sending { ProgressView("正在发布…") }
+                    if attempted && !sending {
+                        Section {
+                            Text("上次提交结果未确认。可重试相同草稿，避免重复发布。").font(.footnote)
+                            Button("放弃草稿", role: .destructive) { resetDraft() }
+                        }
+                    }
                 }
                 .navigationTitle("记录")
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false } }
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false }.disabled(sending) }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("发布") {
-                            let value = text
-                            Task { if await store.sendText(value, post: true) { if text == value { text = "" }; editing = false } }
-                        }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
+                        Button("发布") { Task { await publish() } }.disabled(!validDraft || sending)
                     }
                 }
-            }
-            .onChange(of: photo) { _, selected in
-                if let selected { Task { await store.upload(selected, post: true); photo = nil } }
+                .interactiveDismissDisabled(sending)
             }
         }
+        .sheet(item: $commentPost) { post in
+            NavigationStack {
+                Form {
+                    TextField("写下评论…", text: $commentText, axis: .vertical).lineLimit(2...5).disabled(interactionBusy)
+                }
+                .navigationTitle("评论")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { commentPost = nil }.disabled(interactionBusy) }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("发送") {
+                            let input = CommentInput(id: commentID, post: post.id, text: commentText)
+                            interactionBusy = true
+                            Task {
+                                if await store.comment(input) { commentText = ""; commentID = UUID().uuidString; commentPost = nil }
+                                interactionBusy = false
+                            }
+                        }.disabled(interactionBusy || commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .interactiveDismissDisabled(interactionBusy)
+                .onChange(of: commentText) { _, _ in commentID = UUID().uuidString }
+            }.presentationDetents([.medium])
+        }
+    }
+    @MainActor private func publish() async {
+        guard !sending else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            // Keep already uploaded media IDs on failure, so retry uses the same draft.
+            while prepared.count < photos.count {
+                prepared.append(try await store.uploadFeedMedia(photos[prepared.count]))
+            }
+            attempted = true
+            if await store.publishFeed(FeedDraft(id: draftID, text: text, media: prepared)) {
+                resetDraft()
+                editing = false
+            }
+        } catch {
+            attempted = true
+            store.error = "图片或视频上传失败（每项不超过 50 MB），请重试。"
+        }
+    }
+    private func resetDraft() {
+        text = ""; photos = []; prepared = []; attempted = false; draftID = UUID().uuidString
     }
 }
 
