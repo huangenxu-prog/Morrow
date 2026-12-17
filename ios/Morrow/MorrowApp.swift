@@ -427,13 +427,24 @@ func keychain(_ value: Data? = nil) -> Data? {
         }
     }
 }
-@MainActor final class PushDelegate: NSObject, UIApplicationDelegate, ObservableObject {
+@MainActor final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     @Published var token = ""
+    @Published private(set) var notificationTap = 0
+    @Published private(set) var registrationFailed = false
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        await MainActor.run { notificationTap += 1 }
+    }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        registrationFailed = false
         token = deviceToken.map { String(format: "%02x", $0) }.joined()
     }
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         // Messaging works without notification permission or an APNs entitlement.
+        registrationFailed = true
         token = ""
     }
     func activate() async -> Bool {
@@ -443,7 +454,7 @@ func keychain(_ value: Data? = nil) -> Data? {
         if settings.authorizationStatus == .notDetermined {
             allowed = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
         }
-        if allowed { UIApplication.shared.registerForRemoteNotifications() }
+        if allowed { registrationFailed = false; UIApplication.shared.registerForRemoteNotifications() }
         else { UIApplication.shared.unregisterForRemoteNotifications(); token = "" }
         return allowed
     }
@@ -498,6 +509,9 @@ struct Root: View {
                 do { _ = try await store.request("/v1/push/device", method:"POST", body:data); return }
                 catch { try? await Task.sleep(for: .seconds(15)) }
             }
+        }
+        .onChange(of: push.notificationTap, initial: true) { _, value in
+            if value > 0 { tab = 0; Task { await store.refresh(silent: true) } }
         }.alert("PChat",isPresented:Binding(get:{!store.error.isEmpty},set:{if !$0{store.error=""}})){Button("好",role:.cancel){store.error=""}}message:{Text(store.error)} }
 }
 struct Setup: View { @EnvironmentObject var store:Store; @State var endpoint=""; @State var token=""; @State var user="1"; var body:some View { Form {Section("PChat") {Text("仅首次设备配置，不开放注册。") ; TextField("HTTPS 服务地址",text:$endpoint).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField("设备访问密钥",text:$token); Picker("设备",selection:$user){Text("我的设备").tag("1");Text("她的设备").tag("2")}; Button("进入 PChat"){store.configure(Credentials(endpoint:endpoint,token:token,user:user));Task{await store.refresh()}}.disabled(!endpoint.hasPrefix("https://") || token.count<32)}}.scrollContentBackground(.hidden).background(paper)} }
