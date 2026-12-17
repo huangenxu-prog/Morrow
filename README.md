@@ -69,3 +69,6 @@ macOS 安装 Xcode 与 XcodeGen 后，在 ios 目录依次执行 `bash prepare-a
 
 ## 0.7 交付准备
 0.6 Actions #7 iOS 编译成功，城市测试失败；已修复城市名以“州”结尾的规范化错误，新增杭州/苏州/广州/自治州回归。新增 deploy/ 独立部署模板及 SQLite+媒体快照备份/校验/新目录恢复测试，生产未执行。见 deploy/README.md。定制水墨地图、实际签名及双机测试仍未完成。
+
+## 0.8 IPA 交付流程
+0.7 Actions #9 已通过服务端、备份恢复及 iOS 编译。CI 继续执行模拟器编译，新增 iphoneos/arm64 Release 构建，打包 Morrow-unsigned.ipa 与 SHA256SUMS.txt、BUILD.txt；无签名包不能直接安装，需重新签名。正式签名只在本地 Mac 运行 ios/build-signed-ipa.sh：指定 MORROW_PROFILE 和 MORROW_SIGN_IDENTITY，自动检查描述文件显式 App ID、APNs 权限、有效期及设备安装范围，匹配 Bundle ID 与 APNs 环境。脚本不上传签名材料；真实设备是否包含在描述文件中需核对。公开 CI 只上传无签名包。服务端仍未部署，实际地图仍为 MapKit muted，未实现定制水墨底图。
