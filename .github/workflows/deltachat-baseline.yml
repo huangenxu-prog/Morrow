@@ -35,12 +35,23 @@ jobs:
           set -euo pipefail
           rustup toolchain install "$(cat rust-toolchain)"
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-          cargo install cargo-lipo --locked
+          cargo install cargo-lipo --version 3.3.1 --locked
           rustc --version
-          pod --version
+      - name: Install upstream-locked CocoaPods
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          version="$(awk '/^COCOAPODS: / {print $2}' Podfile.lock)"
+          test "$version" = "1.16.2"
+          gem install --user-install cocoapods --version "$version" --no-document
+          echo "$(ruby -e 'print Gem.user_dir')/bin" >> "$GITHUB_PATH"
       - name: Resolve locked native dependencies
         working-directory: upstream
-        run: pod install --deployment
+        run: |
+          set -euo pipefail
+          test "$(pod _1.16.2_ --version)" = "1.16.2"
+          pod _1.16.2_ install --deployment
+          git diff --exit-code -- Podfile.lock
       - name: Record exact source and toolchain
         working-directory: upstream
         run: |
@@ -51,7 +62,7 @@ jobs:
             git submodule status --recursive
             xcodebuild -version
             rustc --version
-            pod --version
+            pod _1.16.2_ --version
             shasum -a 256 Podfile.lock
             xcodebuild -workspace deltachat-ios.xcworkspace -list
           } | tee ../evidence/baseline.txt
