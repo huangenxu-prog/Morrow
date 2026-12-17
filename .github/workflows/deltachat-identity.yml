@@ -1,0 +1,51 @@
+name: PChat Delta Chat dual identity preflight
+on:
+  push:
+    branches: [rebuild/pchat-deltachat]
+    paths:
+      - 'tools/deltachat/**'
+      - '.github/workflows/deltachat-identity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: macos-15
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [green, purple]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: deltachat/deltachat-ios
+          ref: 889c4b1356244fb4bf9425fa5a1c254dee4b7ae9
+          submodules: recursive
+          persist-credentials: false
+          path: upstream
+      - name: Prepare isolated identity (synthetic test prefix, not signing)
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 tools/deltachat/prepare_variant.py --upstream upstream --variant ${{ matrix.variant }} --app-identifier-prefix TESTTEAM01 --icon-renderer ios/Design/RenderPChatIcon.swift | tee evidence/identity.json
+          git -C upstream diff --check
+          git -C upstream diff --stat | tee evidence/diff-stat.txt
+          cp upstream/deltachat-ios/Assets.xcassets/AppIcon.appiconset/appicon-any.png evidence/icon.png
+          python3 - <<'PY'
+          import json, os
+          with open('evidence/identity.json') as f: report=json.load(f)
+          assert report['variant'] in ('green','purple')
+          assert report['signed'] is False and report['pushConfigured'] is False
+          assert report['keychainGroup'] == 'TESTTEAM01.' + report['appGroup']
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DeltaChat-identity-${{ matrix.variant }}-preflight
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
