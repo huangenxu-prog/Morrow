@@ -59,6 +59,9 @@ xcodebuild -project Morrow.xcodeproj -scheme Morrow -configuration Release \
     PRODUCT_BUNDLE_IDENTIFIER="$bundle" PROVISIONING_PROFILE_SPECIFIER="$uuid" \
     CODE_SIGN_IDENTITY="$MORROW_SIGN_IDENTITY" MORROW_APNS_ENV="$aps" build
 app="$build/Build/Products/Release-iphoneos/Morrow.app"
+# Fail packaging if iOS launch-screen metadata is absent.
+/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen' "$app/Info.plist" >/dev/null
+echo "LAUNCH_SCREEN_METADATA_OK"
 test -f "$app/embedded.mobileprovision"
 codesign --verify --deep --strict "$app"
 codesign -d --entitlements :- "$app" > "$tmp/signed.plist" 2>/dev/null

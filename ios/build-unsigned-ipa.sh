@@ -13,6 +13,9 @@ xcodebuild -project Morrow.xcodeproj -scheme Morrow -configuration Release \
     -derivedDataPath "$build" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 app="$build/Build/Products/Release-iphoneos/Morrow.app"
+# Fail packaging if iOS launch-screen metadata is absent.
+/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen' "$app/Info.plist" >/dev/null
+echo "LAUNCH_SCREEN_METADATA_OK"
 test -d "$app"
 exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")
 platform=$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$app/Info.plist")
