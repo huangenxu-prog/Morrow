@@ -28,6 +28,7 @@ func keychain(_ value: Data? = nil) -> Data? {
     var query = q; query[kSecReturnData as String] = true; var result: CFTypeRef?; SecItemCopyMatching(query as CFDictionary,&result); return result as? Data
 }
 @MainActor final class Store: ObservableObject {
+    let outbox = PChatOutbox()
     @Published var credentials: Credentials? = keychain().flatMap { try? JSONDecoder().decode(Credentials.self,from:$0) }
     @Published var messages: [Entry] = []; @Published var posts: [FeedPost] = []; @Published var cities: [City] = []; @Published var error = ""
     @Published var busy = false
@@ -274,6 +275,7 @@ func keychain(_ value: Data? = nil) -> Data? {
             request.setValue("Bearer \(c.token)", forHTTPHeaderField: "Authorization")
             let socket = session.webSocketTask(with: request)
             socket.resume()
+            var firstSync = true
             do {
                 try await withTaskCancellationHandler {
                     while !Task.isCancelled {
@@ -281,6 +283,10 @@ func keychain(_ value: Data? = nil) -> Data? {
                         if case .string("sync") = event {
                             delay = 1
                             await refresh(silent: true)
+                            if firstSync {
+                                firstSync = false
+                                Task { await self.outbox.resume(self) }
+                            }
                         }
                     }
                 } onCancel: {
@@ -450,7 +456,11 @@ func keychain(_ value: Data? = nil) -> Data? {
 struct Root: View {
     @EnvironmentObject var push: PushDelegate
     @EnvironmentObject var store:Store; @Environment(\.scenePhase) var scene; @State private var tab=0; @StateObject private var locator=Locator(); @AppStorage("cityEnabled") private var cityEnabled=false
-    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{PChatConversation()}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"circle.dashed")}.tag(1); NavigationStack{Footprints().environmentObject(locator)}.tabItem{Label("时光",systemImage:"map")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; await store.liveSync()}
+    var body:some View { Group { if store.credentials == nil {Setup()} else {TabView(selection:$tab){ NavigationStack{PChatConversation(outbox: store.outbox)}.tabItem{Label("消息",systemImage:"message")}.tag(0); NavigationStack{Daily()}.tabItem{Label("日常",systemImage:"circle.dashed")}.tag(1); NavigationStack{Footprints().environmentObject(locator)}.tabItem{Label("时光",systemImage:"map")}.tag(2)}} }.task(id:"\(scene)-\(store.credentials?.user ?? "")"){guard scene == .active, store.credentials != nil else{return}; await store.liveSync()}
+        .task(id: "outbox-\(scene)-\(store.credentials?.user ?? "")") {
+            guard scene == .active, store.credentials != nil else { return }
+            await store.outbox.resume(store)
+        }
         .task(id: "city-\(scene)-\(store.credentials?.user ?? "")-\(cityEnabled)") {
             guard scene == .active, store.credentials != nil else { locator.stop(); return }
             locator.onCity = { city in
