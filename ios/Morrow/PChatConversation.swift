@@ -144,22 +144,6 @@ struct PChatProfileEditor: View {
     }
 }
 
-// A draft is kept until every server write is acknowledged. A failed write
-// reuses its exact message ID and uploaded media ID on retry.
-private struct PendingChatDraft: Identifiable {
-    let id = UUID().uuidString
-    let draft: DraftMessage
-    let partIDs: [String]
-    let hasText: Bool
-    var next = 0
-    var prepared: Entry?
-    init(_ draft: DraftMessage) {
-        self.draft = draft
-        hasText = !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        partIDs = (0..<(draft.medias.count + (hasText ? 1 : 0) + (draft.recording == nil ? 0 : 1))).map { _ in UUID().uuidString }
-    }
-}
-
 private enum PChatMenu: MessageMenuAction {
     case copy, reply
     func title() -> String { self == .copy ? "复制" : "回复" }
@@ -172,11 +156,9 @@ private enum PChatMenu: MessageMenuAction {
 @MainActor
 struct PChatConversation: View {
     @EnvironmentObject private var store: Store
+    @ObservedObject var outbox: PChatOutbox
     @Environment(\.scenePhase) private var scene
     @State private var chatVisible = false
-    @State private var pending: [PendingChatDraft] = []
-    @State private var sending = false
-    @State private var failed = false
     @State private var settings = false
     @State private var confirmClear = false
     @State private var keyboardVisible = false
@@ -243,12 +225,7 @@ struct PChatConversation: View {
     var body: some View {
         VStack(spacing: 0) {
             ExyteChat.ChatView(messages: mapped) { draft in
-                Task { @MainActor in
-                    let item = PendingChatDraft(draft)
-                    guard !item.partIDs.isEmpty else { return }
-                    pending.append(item)
-                    if !failed { await drain() }
-                }
+                Task { @MainActor in await outbox.enqueue(draft, store: store) }
             } messageBuilder: { params in
                 if let entry = store.messages.first(where: { $0.id == params.message.id }),
                    entry.kind == "audio", params.message.recording == nil {
@@ -344,19 +321,17 @@ struct PChatConversation: View {
                 sendButtonBackground: pchatGreen
             ))
             .id(store.historyEpoch)
-            if !pending.isEmpty {
+            if outbox.hasPending {
                 HStack {
-                    if sending {
+                    if outbox.busy {
                         ProgressView()
-                        Text("发送中…")
+                        Text(outbox.preparing ? "正在保存消息…" : "发送中…")
                     } else {
-                        Text("有未发送完成的消息")
+                        Text(outbox.failure ?? "有未发送完成的消息")
                         Spacer()
-                        Button("重试") { Task { failed = false; await drain() } }
+                        Button("重试") { Task { await outbox.resume(store) } }
                         Button("放弃", role: .destructive) {
-                            pending.removeFirst()
-                            failed = false
-                            Task { await drain() }
+                            Task { await outbox.discardFirst(store) }
                         }
                     }
                     Spacer(minLength: 0)
@@ -403,8 +378,8 @@ struct PChatConversation: View {
                         }
                     }
                     Section("本机聊天记录") {
-                        Button("一键清除本机聊天记录", role: .destructive) { confirmClear = true }.disabled(sending)
-                        Button("恢复服务器记录") { Task { await store.restore() } }.disabled(sending)
+                        Button("一键清除本机聊天记录", role: .destructive) { confirmClear = true }.disabled(outbox.busy)
+                        Button("恢复服务器记录") { Task { await store.restore() } }.disabled(outbox.busy)
                         Text("仅清除本机显示，服务器和对方的记录保留。").font(.footnote)
                     }
                 }
@@ -412,10 +387,11 @@ struct PChatConversation: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { settings = false } } }
                 .confirmationDialog("清除本机聊天记录？", isPresented: $confirmClear, titleVisibility: .visible) {
                     Button("清除", role: .destructive) {
-                        guard !sending else { return }
-                        pending.removeAll()
-                        failed = false
-                        Task { await store.clear() }
+                        guard !outbox.busy else { return }
+                        do {
+                            try outbox.discardAll(store)
+                            Task { await store.clear() }
+                        } catch { store.error = "无法清除本机发送队列，请重试。" }
                     }
                 } message: {
                     Text("清除本机聊天记录及尚未发送的草稿，不会删除服务器或对方已收到的消息。")
@@ -424,68 +400,4 @@ struct PChatConversation: View {
         }
     }
 
-    private func drain() async {
-        guard !sending, !failed else { return }
-        sending = true
-        defer { sending = false }
-        while !pending.isEmpty {
-            do {
-                var current = pending[0]
-                if current.next == current.partIDs.count {
-                    pending.removeFirst()
-                    continue
-                }
-                if current.prepared == nil {
-                    let i = current.next
-                    var kind = "text"
-                    var body = current.draft.text
-                    let mediaIndex = i - (current.hasText ? 1 : 0)
-                    if mediaIndex == current.draft.medias.count, let voice = current.draft.recording {
-                        guard let url = voice.url, url.isFileURL, url.pathExtension.lowercased() == "m4a",
-                              voice.duration.isFinite, voice.duration > 0, voice.duration <= 600 else {
-                            throw URLError(.cannotOpenFile)
-                        }
-                        let values = try url.resourceValues(forKeys: [.fileSizeKey])
-                        guard let size = values.fileSize, size > 0, size <= 10 * 1024 * 1024 else {
-                            throw URLError(.dataLengthExceedsMaximum)
-                        }
-                        let data = try await Task.detached { try Data(contentsOf: url) }.value
-                        let id = try await store.uploadChatData(data, kind: "audio")
-                        let strideBy = max(1, (voice.waveformSamples.count + 255) / 256)
-                        let samples = stride(from: 0, to: voice.waveformSamples.count, by: strideBy).map {
-                            let value = Double(voice.waveformSamples[$0])
-                            return value.isFinite ? min(1, max(0, value)) : 0
-                        }
-                        let payload = VoiceMessagePayload(media: id, duration: voice.duration, samples: samples)
-                        body = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
-                        kind = "audio"
-                    } else if !(current.hasText && i == 0) {
-                        let media = current.draft.medias[mediaIndex]
-                        kind = media.type == .image ? "image" : "video"
-                        guard let url = await media.getURL(), url.isFileURL else {
-                            throw URLError(.cannotOpenFile)
-                        }
-                        let values = try url.resourceValues(forKeys: [.fileSizeKey])
-                        guard let size = values.fileSize, size > 0, size <= 50 * 1024 * 1024 else {
-                            throw URLError(.dataLengthExceedsMaximum)
-                        }
-                        let data = try await Task.detached { try Data(contentsOf: url) }.value
-                        body = try await store.uploadChatData(data, kind: kind)
-                    }
-                    current.prepared = Entry(id: current.partIDs[i], author: "", kind: kind, body: body, created: "", replyTo: current.draft.replyMessage?.id)
-                    pending[0] = current
-                }
-                guard let entry = current.prepared else { throw URLError(.cannotParseResponse) }
-                _ = try await store.request("/v1/messages", method: "POST", body: JSONEncoder().encode(entry))
-                current.next += 1
-                current.prepared = nil
-                pending[0] = current
-                await store.refresh(silent: true)
-            } catch {
-                failed = true
-                store.error = "消息发送未完成，已保留当前草稿，可重试。"
-                return
-            }
-        }
-    }
 }
