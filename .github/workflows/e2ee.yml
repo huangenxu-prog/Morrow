@@ -1,0 +1,14 @@
+name: PChat E2EE primitive verification
+on:
+  push:
+    branches: [rebuild/pchat-e2ee]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  crypto:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and verify authenticated encryption
+        run: swiftc ios/Morrow/PChatCipher.swift ios/Tests/PChatCipherTests.swift -o /tmp/pchat-cipher-test && /tmp/pchat-cipher-test
