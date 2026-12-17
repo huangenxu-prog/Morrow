@@ -51,13 +51,7 @@ def prepare(root):
         navigationController?.pushViewController(viewController, animated: true)"""
     src = replace_once(src, old, new, "chat-list avatar settings route")
     src = replace_once(src, 'InitialsBadge(size: 37, accessibilityLabel: String.localized("switch_account"))', 'InitialsBadge(size: 37, accessibilityLabel: String.localized("menu_settings"))', "avatar accessibility")
-    src = replace_once(src, """        let unreadMessages = dcAccounts.getFreshMessagesCount(skipCurrent: true)
-        accountButtonAvatar.setUnreadMessageCount(unreadMessages)
-        if unreadMessages > 0 {
-            accountButtonAvatar.accessibilityLabel = "\\(String.localized("switch_account")): \\(String.localized(stringID: "n_messages", parameter: unreadMessages))"
-        } else {
-            accountButtonAvatar.accessibilityLabel = String.localized("switch_account")
-        }""", """        accountButtonAvatar.setUnreadMessageCount(0)
+    src = replace_once(src, "        let unreadMessages = dcAccounts.getFreshMessagesCount(skipCurrent: true)\n        accountButtonAvatar.setUnreadMessageCount(unreadMessages)\n        if unreadMessages > 0 {\n            accountButtonAvatar.accessibilityLabel = \"\\(String.localized(\"switch_account\")): \\(String.localized(stringID: \"n_messages\", parameter: unreadMessages))\"\n        } else {\n            accountButtonAvatar.accessibilityLabel = \"\\(String.localized(\"switch_account\"))\"\n        }", """        accountButtonAvatar.setUnreadMessageCount(0)
         accountButtonAvatar.accessibilityLabel = String.localized("menu_settings")""", "remove multi-account badge")
     path.write_text(src)
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
