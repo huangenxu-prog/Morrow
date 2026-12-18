@@ -79,6 +79,12 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
     @Published var profiles: [PChatFeaturePersonProfile] = []
     @Published var error = ""
     private let session = URLSession(configuration: .ephemeral)
+    private let photoSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 15
+        return URLSession(configuration: config)
+    }()
     private var refreshSerial = 0
     private var appliedSerial = 0
 
@@ -95,14 +101,19 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
         do { try featureWriteCredentials(c); credentials = c }
         catch { self.error = "专属身份无法保存，请重试。" }
     }
-    func request(_ path: String, method: String = "GET", body: Data? = nil, contentType: String = "application/json", timeout: TimeInterval = 60) async throws -> Data {
+    func request(_ path: String, method: String = "GET", body: Data? = nil, contentType: String = "application/json",
+                 timeout: TimeInterval = 60, photo: Bool = false) async throws -> Data {
         guard let c = credentials, let url = URL(string:c.endpoint.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+path),url.scheme == "https" else {throw URLError(.badURL)}
         var r = URLRequest(url:url, timeoutInterval: timeout)
         r.httpMethod = method
         r.setValue("Bearer \(c.token)",forHTTPHeaderField:"Authorization")
         r.setValue(contentType,forHTTPHeaderField:"Content-Type")
         r.httpBody = body
-        let (data,response) = try await session.data(for:r); guard let http = response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {throw URLError(.badServerResponse)}; return data
+        let (data, response) = try await (photo ? photoSession : session).data(for: r)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return data
     }
     func displayName(_ id: String) -> String {
         if let p = profiles.first(where: { $0.id == id }), !p.name.isEmpty { return p.name }
@@ -216,14 +227,25 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
             return true
         } catch { self.error = "评论发送失败，请重试。"; return false }
     }
-    func report(_ c:PChatFeatureCity) async { do { _ = try await request("/v1/presence",method:"POST",body:JSONEncoder().encode(c)); await refresh() } catch {self.error = "城市同步失败。"} }
+    func report(_ city: PChatFeatureCity) async -> Bool {
+        do {
+            _ = try await request("/v1/presence", method: "POST", body: JSONEncoder().encode(city), timeout: 12)
+            await refresh(silent: true)
+            return true
+        } catch {
+            return false
+        }
+    }
 }
 @available(iOS 17.0, *)
 @MainActor final class PChatFeatureLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private var active = false
+    private var resolving = false
     private var revision = 0
+    @Published private(set) var status = ""
+    private var localDeadline: Task<Void, Never>?
     var onCity: ((PChatFeatureCity) -> Void)?
     var onRevoked: (() -> Void)?
     override init() {
@@ -234,15 +256,53 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
     func locate() {
         active = true
         switch manager.authorizationStatus {
-        case .notDetermined: manager.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse, .authorizedAlways: manager.requestLocation()
-        case .denied, .restricted: onRevoked?()
-        @unknown default: break
+        case .notDetermined:
+            status = "请允许 App 使用定位。"
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            requestCity()
+        case .denied, .restricted:
+            onRevoked?()
+        @unknown default:
+            status = "当前无法使用定位。"
         }
     }
+
+    private func requestCity() {
+        guard !resolving else { return }
+        resolving = true
+        status = "正在识别当前城市…"
+        revision += 1
+        let expected = revision
+        localDeadline?.cancel()
+        localDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard let self, !Task.isCancelled, self.revision == expected else { return }
+            self.revision += 1
+            self.resolving = false
+            self.manager.stopUpdatingLocation()
+            self.geocoder.cancelGeocode()
+            self.status = "定位超时，点「更新当前城市」重试。"
+        }
+        manager.requestLocation()
+    }
+
+    private func finishLocation() {
+        localDeadline?.cancel()
+        localDeadline = nil
+        resolving = false
+    }
+
+    func showReportResult(_ city: PChatFeatureCity, sent: Bool) {
+        guard active, authorized, !resolving, status == "已识别：\(city.name)，正在同步…" else { return }
+        status = sent ? "已上报：\(city.name)。双方同城才会点亮。" : "城市同步失败，点「更新当前城市」重试。"
+    }
+
     func stop() {
         active = false
         revision += 1
+        finishLocation()
+        status = ""
         manager.stopUpdatingLocation()
         geocoder.cancelGeocode()
     }
@@ -252,25 +312,51 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
             guard self.active else { return }
-            if self.authorized { self.manager.requestLocation() }
+            if self.authorized { self.requestCity() }
             else if self.manager.authorizationStatus != .notDetermined {
                 self.stop()
                 self.onRevoked?()
             }
         }
     }
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
-    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let loc = locations.last, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 15000,
-              abs(loc.timestamp.timeIntervalSinceNow) <= 120 else { return }
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         Task { @MainActor in
-            guard self.active, self.authorized else { return }
+            guard self.active, self.resolving else { return }
             self.revision += 1
-            let revision = self.revision
             self.geocoder.cancelGeocode()
-            guard let p = try? await self.geocoder.reverseGeocodeLocation(loc, preferredLocale: Locale(identifier: "zh_CN")).first,
-                  let country = p.isoCountryCode, let area = p.administrativeArea, let name = p.locality,
-                  self.active, self.authorized, revision == self.revision else { return }
+            self.finishLocation()
+            self.status = "没取得定位，点「更新当前城市」重试。"
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        Task { @MainActor in
+            guard self.active, self.authorized, self.resolving else { return }
+            let revision = self.revision
+            guard let loc = locations.last, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 15000,
+                  abs(loc.timestamp.timeIntervalSinceNow) <= 120 else {
+                self.finishLocation()
+                self.status = "定位范围太大，暂时不能确认城市。"
+                return
+            }
+            let placemark = try? await self.geocoder.reverseGeocodeLocation(loc, preferredLocale: Locale(identifier: "zh_CN")).first
+            guard self.active, self.authorized, revision == self.revision else { return }
+            self.finishLocation()
+            guard let p = placemark, let country = p.isoCountryCode, let area = p.administrativeArea else {
+                self.status = "没识别到城市，点「更新当前城市」重试。"
+                return
+            }
+            var name = p.locality
+            // Use an explicit city returned by the geocoder, never guess from a district name.
+            if country == "CN", let parent = p.subAdministrativeArea, parent.hasSuffix("市"),
+               name == nil || name?.hasSuffix("区") == true || name?.hasSuffix("县") == true {
+                name = parent
+            }
+            guard let name, !name.isEmpty else {
+                self.status = "没识别到城市，点「更新当前城市」重试。"
+                return
+            }
+            self.status = "已识别：\(name)，正在同步…"
             self.onCity?(PChatFeatureCity(id: [country, area, name].joined(separator: "/"), name: name, first: "", source: "automatic"))
         }
     }
@@ -377,12 +463,17 @@ struct PChatFeatureMediaView: View {
         var staged: URL?
         defer { if let staged { try? FileManager.default.removeItem(at: staged) } }
         do {
-            let data = try await store.request("/v1/media/\(entry.body)", timeout: entry.kind == "image" ? 30 : 60)
+            let isPhoto = entry.kind == "image"
+            let data = try await store.request("/v1/media/\(entry.body)", timeout: isPhoto ? 8 : 60, photo: isPhoto)
             try Task.checkCancellation()
             guard loadGeneration == generation, !data.isEmpty, data.count <= 50 * 1024 * 1024 else { throw URLError(.cannotDecodeContentData) }
             if entry.kind == "image" {
-                guard let decoded = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
-                image = decoded
+                let preview = await Task.detached(priority: .userInitiated) {
+                    PChatFeaturePhotoPreparation.preview(data)
+                }.value
+                try Task.checkCancellation()
+                guard loadGeneration == generation, let preview else { throw URLError(.cannotDecodeContentData) }
+                image = UIImage(cgImage: preview)
             } else {
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent("PChatFeed-" + UUID().uuidString + ".mov")
                 staged = url
@@ -674,6 +765,9 @@ struct PChatFeatureFootprints: View {
                     .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 12))
                 if cityEnabled {
                     Button("更新当前城市") { locator.locate() }.font(.subheadline.weight(.medium)).foregroundStyle(ink)
+                    if !locator.status.isEmpty {
+                        Text(locator.status).font(.footnote).foregroundStyle(quiet)
+                    }
                 }
             }.padding(16)
         }
@@ -720,6 +814,17 @@ enum PChatFeaturePhotoPreparation {
     static let maximumDimension = 1920
     static let preferredBytes = 768 * 1024
     static let maximumUploadBytes = 50 * 1024 * 1024
+
+    static func preview(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1200,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
 
     static func prepare(_ data: Data) throws -> Data {
         guard !data.isEmpty, data.count <= maximumUploadBytes else {
@@ -796,7 +901,10 @@ enum PChatFeaturePhotoPreparation {
         locator.onCity = { [weak self] city in
             guard let self, UserDefaults.standard.bool(forKey: "cityEnabled"),
                   UIApplication.shared.applicationState == .active else { return }
-            Task { await self.store.report(city) }
+            Task {
+                let sent = await self.store.report(city)
+                self.locator.showReportResult(city, sent: sent)
+            }
         }
         locator.onRevoked = {
             UserDefaults.standard.set(false, forKey: "cityEnabled")
