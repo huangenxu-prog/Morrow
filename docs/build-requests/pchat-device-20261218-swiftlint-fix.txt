@@ -1,0 +1,5 @@
+PChat green + purple | standalone unsigned IPA
+Functional source cba531b0b8885039e632dcf5984d3a90ccdb5ad4; Delta Chat upstream 889c4b1356244fb4bf9425fa5a1c254dee4b7ae9.
+Replaces failed run 50212617959 (SwiftLint empty_count and 3 line_length errors in green; no IPA).
+Completed: preserve positive unread badge and wrap 3 Swift lines without changing behavior. Clean upstream preparation and diff/line checks passed locally.
+Pending: macOS Xcode/SwiftLint and packaging both variants. Verify IPA source, hashes, arm64 and identifiers before delivery. No signing, APNs or live devices/servers tested.
