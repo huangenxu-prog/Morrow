@@ -513,6 +513,86 @@ def prepare(root):
             .filter { !hidden.contains($0) }""", "exclude locally removed media from the gallery")
     path.write_text(src)
 
+    # Put a same-size smiley next to attachments. Unlike message reactions,
+    # this picker only appends the chosen emoji to the unsent draft.
+    path = root / "deltachat-ios/Chat/InputBarAccessoryView/InputBarView.swift"
+    src = path.read_text()
+    src = replace_once(src, """                    }
+                if pchatVoiceMode {
+                    Text(pchatHoldRecorder.title)""", """                    }
+                Button {
+                    guard let controller = chatViewController, controller.dcChat.canSend else { return }
+                    pchatHoldRecorder.cancel()
+                    pchatVoiceMode = false
+                    textEditorFocus = false
+                    controller.pchatShowComposerEmojiPicker { [weak draft] emoji in
+                        draft?.text.append(contentsOf: emoji)
+                    }
+                } label: {
+                    pchatInputCircle(Image(systemName: "face.smiling"))
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("表情")
+                .disabled(pchatHoldRecorder.isRecording || chatViewController?.dcChat.canSend != true)
+                if pchatVoiceMode {
+                    Text(pchatHoldRecorder.title)""", "add composer emoji without replacing attachments")
+    path.write_text(src)
+
+    path = root / "deltachat-ios/Chat/ChatViewController.swift"
+    src = path.read_text()
+    src = replace_once(src, "    private var reactionMessageId: Int?\n", """    private var reactionMessageId: Int?
+    private var pchatComposerEmojiCompletion: ((String) -> Void)?
+
+    func pchatShowComposerEmojiPicker(onPick: @escaping (String) -> Void) {
+        guard presentedViewController == nil, dcChat.canSend else { return }
+        reactionMessageId = nil
+        pchatComposerEmojiCompletion = onPick
+        let picker = MCEmojiPickerViewController()
+        picker.navigationItem.title = "表情"
+        picker.delegate = self
+        let navigation = UINavigationController(rootViewController: picker)
+        navigation.sheetPresentationController?.detents = [.medium(), .large()]
+        present(navigation, animated: true)
+    }
+""", "present existing emoji picker for the composer")
+    src = replace_once(src, "                reactionMessageId = messageId\n", """                pchatComposerEmojiCompletion = nil
+                reactionMessageId = messageId
+""", "keep original long-press reactions independent")
+    src = replace_once(src, "    func didGetEmoji(emoji: String) {\n", """    func didGetEmoji(emoji: String) {
+        if let onPick = pchatComposerEmojiCompletion {
+            pchatComposerEmojiCompletion = nil
+            guard dcChat.canSend else { return }
+            onPick(emoji)
+            return
+        }
+""", "put composer emoji into draft without sending")
+    path.write_text(src)
+
+    # Remove only the selected actions from the message long-press menu.
+    path = root / "deltachat-ios/Chat/ChatViewController.swift"
+    src = path.read_text()
+    start = src.index("    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt")
+    end = src.index("                return UIMenu(children: children)", start)
+    menu = src[start:end]
+    original_menu = menu
+    menu = replace_once(menu, "                var moreOptions: [UIMenuElement] = []\n", "", "remove hidden submenu storage")
+    def remove_menu_range(begin, after, label):
+        nonlocal menu
+        i = menu.index(begin)
+        j = menu.index(after, i + len(begin))
+        menu = replace_once(menu, menu[i:j], "", label)
+    remove_menu_range("                if canReplyPrivately(to: message) {", "                if message.isFromCurrentSender && message.hasText", "remove forward and private-reply submenu")
+    remove_menu_range("                if !dcChat.isSelfTalk && message.canSave {", "                if let link = isLinkTapped", "remove save and unsave")
+    remove_menu_range("                if message.image != nil {", "                children.append(\n                    UIAction.menuAction(localizationKey: \"delete\"", "remove attachment submenu actions")
+    tail = menu.index("                if dcChat.canSend && message.isFromCurrentSender {")
+    menu = menu[:tail]
+    for kept in ("appendReactionItems(", '"notify_reply_button"', '"global_menu_edit_copy_desktop"', '"delete"'):
+        if kept not in menu:
+            raise SystemExit(f"Message context menu lost expected item: {kept}")
+    src = replace_once(src, original_menu, menu, "simplify the message context menu")
+    path.write_text(src)
+
     disable_calls(root, replace_once)
 
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
