@@ -1,0 +1,4 @@
+Functional source 6835bd36ba7db0513331fee377abc5dd7b7123f2. Build both standalone unsigned variants.
+Remove voice/video call menu, incoming call manager, notification answer routes, and VoIP background mode.
+Keep hold-to-talk voice messages, existing historical call records (read-only), reminder launch routes, chat storage, identities and server unchanged.
+Both variants passed clean pinned preparation and call/voice/Info.plist assertions; macOS CI and iPhone regression pending.
