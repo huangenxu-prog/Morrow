@@ -1,0 +1,5 @@
+Functional source d1f61dd0be45acd43b021c667181b516ee954e72. Build the two standalone unsigned iPhone variants.
+Add a same-size composer smiley beside the existing paperclip. Emoji selection only fills the draft; original long-press reactions are unchanged.
+Remove Forward, Save and More Options from the long-press menu. Keep Copy, Reply and Delete; retain native contextual editing where eligible.
+No extra swipe change. Keep existing Daily author-only delete and avatar sync/local-display-clear. No deployment or server change.
+Pinned green and purple source preparation / structural checks passed; await Xcode and device testing.
