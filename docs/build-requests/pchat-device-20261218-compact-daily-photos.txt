@@ -1,0 +1,3 @@
+Functional commit dc221b129d11f04c952eb5441e8c54f144224c82. Base 3a648cdab101fa315ffdf35df35ab431624a85f3; supersedes app run 50252085134.
+Daily photo thumbnails fit a 180 pt max-width/height box without cropping. The joined avatar and equal-composer fixes stay included. No change to chat photos, videos, city or server source. The owner will prepare one server-side compressed copy with original retained; not needed for app CI and not deployed by Dot.
+Verify both native standalone unsigned IPA archives and deliver versions only for exact source.
