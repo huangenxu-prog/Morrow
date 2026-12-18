@@ -16,7 +16,15 @@ import Combine
 struct PChatFeatureEntry: Codable, Identifiable { var id: String; var author: String; var kind: String; var body: String; var created: String; var replyTo: String? = nil }
 struct PChatFeatureFeedMedia: Codable, Identifiable { var id: String; var kind: String }
 struct PChatFeatureFeedComment: Codable, Identifiable { var id: String; var author: String; var text: String; var created: String }
-struct PChatFeatureFeedPost: Codable, Identifiable { var id: String; var author: String; var created: String; var text: String; var media: [PChatFeatureFeedMedia]; var likes: [String]; var comments: [PChatFeatureFeedComment] }
+struct PChatFeatureFeedPost: Codable, Identifiable {
+    var id: String
+    var author: String
+    var created: String
+    var text: String
+    var media: [PChatFeatureFeedMedia]
+    var likes: [String]
+    var comments: [PChatFeatureFeedComment]
+}
 struct PChatFeatureFeedDraft: Codable { var id: String; var text: String; var media: [PChatFeatureFeedMedia] }
 struct PChatFeatureLikeInput: Codable { var post: String; var liked: Bool }
 struct PChatFeatureCommentInput: Codable { var id: String; var post: String; var text: String }
@@ -89,7 +97,11 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
     }
     func request(_ path: String, method: String = "GET", body: Data? = nil, contentType: String = "application/json", timeout: TimeInterval = 60) async throws -> Data {
         guard let c = credentials, let url = URL(string:c.endpoint.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+path),url.scheme == "https" else {throw URLError(.badURL)}
-        var r = URLRequest(url:url, timeoutInterval: timeout); r.httpMethod = method; r.setValue("Bearer \(c.token)",forHTTPHeaderField:"Authorization"); r.setValue(contentType,forHTTPHeaderField:"Content-Type"); r.httpBody = body
+        var r = URLRequest(url:url, timeoutInterval: timeout)
+        r.httpMethod = method
+        r.setValue("Bearer \(c.token)",forHTTPHeaderField:"Authorization")
+        r.setValue(contentType,forHTTPHeaderField:"Content-Type")
+        r.httpBody = body
         let (data,response) = try await session.data(for:r); guard let http = response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {throw URLError(.badServerResponse)}; return data
     }
     func displayName(_ id: String) -> String {
@@ -596,7 +608,10 @@ struct PChatFeatureFootprints: View {
     @State private var pins: [PChatFeatureCityPin] = []
     @State private var cityCenters: [String: CLLocationCoordinate2D] = [:]
     @State private var mapInitialized = false
-    @State private var position: MapCameraPosition = .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 34.5, longitude: 104), span: MKCoordinateSpan(latitudeDelta: 45, longitudeDelta: 55)))
+    @State private var position: MapCameraPosition = .region(MKCoordinateRegion(
+        center: CLLocationCoordinate2D(latitude: 34.5, longitude: 104),
+        span: MKCoordinateSpan(latitudeDelta: 45, longitudeDelta: 55)
+    ))
     @State private var selectedCity: PChatFeatureCity?
     @AppStorage("cityEnabled") private var cityEnabled = false
     @EnvironmentObject private var locator: PChatFeatureLocator
