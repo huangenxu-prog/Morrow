@@ -84,6 +84,7 @@ def prepare(root, variant, prefix, renderer):
     clip.write_bytes(plistlib.dumps(clip_plist, sort_keys=False))
     app_info = plistlib.loads(info.read_bytes())
     app_info["CFBundleDisplayName"] = name
+    app_info["PChatBusinessAccountSlot"] = "2" if variant == "purple" else "1"
     info.write_bytes(plistlib.dumps(app_info, sort_keys=False))
     # Preserve approved PChat artwork and let iOS derive alternate appearances.
     env = dict(os.environ, PCHAT_TEST_COPY="1" if variant == "purple" else "0")
