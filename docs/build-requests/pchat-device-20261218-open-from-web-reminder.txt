@@ -1,0 +1,4 @@
+Functional source 4e1631211c1e1dcedd7f502e890cb8bea2d291fa; baseline af83a2505a85ae29f05d00001bc06579b76412c8. Standalone green and purple unsigned.
+Register separate schemes: artfish-pchat and artfish-pchat-test. Only the variant's exact ://open URL presents its Messages tab. No message/chat/user ID, arbitrary query, token, enrollment or mutation via this link.
+Validated clean pinned-upstream preparation, plist-generation contract, exact native route and diff checks. Await Xcode CI, packaging confirmation and actual iPhone lock-screen reminder to app test.
+No change to relay, notification supply, signing requirements or current data. Do not claim incoming-message Web Push is connected.
