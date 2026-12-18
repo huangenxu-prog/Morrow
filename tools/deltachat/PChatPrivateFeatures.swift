@@ -456,7 +456,10 @@ struct PChatFeatureMediaView: View {
     var body: some View {
         ZStack {
             if let image {
-                Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 260, maxHeight: 260)
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: compact ? 180 : 260, maxHeight: compact ? 180 : 260)
             } else if let player {
                 VideoPlayer(player: player).frame(width: compact ? nil : 240, height: compact ? 130 : 175)
             } else {
