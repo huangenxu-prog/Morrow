@@ -1,0 +1,3 @@
+Green and purple standalone unsigned; replaces device-feedback preview run 50227060483.
+Functional commit ce53eb8f7ab4b946ae660ac2855ab5ba88b0dd92. Historical production evidence: 6.06 MB legacy daily JPEG, public HTTPS 13.8s vs origin <0.01s, both 200. Allow 45s total and 12s inactivity instead of 15s total/8s inactivity. Preserve smaller voice icon and city reporting statuses. No production changes or new account actions.
+Previous clean patch and diff checks passed; this commit only adjusts numeric timeouts. Pending Xcode CI and two-device real usage. Verify IPA version, checksums and held scope before delivery.
