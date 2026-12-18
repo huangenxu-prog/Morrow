@@ -1,0 +1,6 @@
+PChat green + purple standalone unsigned, following device feedback.
+Functional source: 2442ebd5f023a0f3cbbb885616b4dafcbf945b4a. Base 58b9d6ac04db357cd93974b89dbb26596cf8dfed.
+Voice switch, attachment, send share a 34pt circle / 44pt hit area; attachment menu offers photos (images only) and files. Retains voice and send behavior.
+Daily media has a stable task host, independent retry deadline and distinct network/decode/download error labels. Legacy photo already verified in prior production history; actual iPhone display still unverified.
+Hangzhou screenshot confirms one successful report only. Matching still requires two different business IDs in the same city within 30 minutes. No rule or production data change.
+Clean pinned upstream preparation/diff checks passed; CI and device checks pending.
