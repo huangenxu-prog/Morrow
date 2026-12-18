@@ -408,20 +408,20 @@ struct PChatFeatureMediaView: View {
     @State private var player: AVPlayer?
     @State private var file: URL?
     @State private var loading = false
-    @State private var failed = false
+    @State private var loadError: String?
     @State private var videoRequested = false
     @State private var retry = 0
     @State private var loadGeneration = UUID()
 
     var body: some View {
-        Group {
+        ZStack {
             if let image {
                 Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 260, maxHeight: 260)
             } else if let player {
                 VideoPlayer(player: player).frame(width: compact ? nil : 240, height: compact ? 130 : 175)
             } else {
                 Button {
-                    failed = false
+                    loadError = nil
                     videoRequested = true
                     retry += 1
                 } label: {
@@ -431,7 +431,7 @@ struct PChatFeatureMediaView: View {
                         else {
                             VStack(spacing: 7) {
                                 Image(systemName: entry.kind == "video" ? "play.circle.fill" : "photo").font(.title)
-                                Text(failed ? "加载失败，点击重试" : (entry.kind == "video" ? "播放视频" : "加载图片")).font(.caption)
+                                Text(loadError ?? (entry.kind == "video" ? "播放视频" : "加载图片")).font(.caption)
                             }.foregroundStyle(forest)
                         }
                     }.frame(width: compact ? nil : 220, height: compact ? 110 : 140)
@@ -458,8 +458,21 @@ struct PChatFeatureMediaView: View {
         let generation = UUID()
         loadGeneration = generation
         loading = true
-        failed = false
-        defer { if loadGeneration == generation { loading = false } }
+        loadError = nil
+        let photo = entry.kind == "image"
+        // Keep the spinner deadline independent of the transport and decoder.
+        let watchdog = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(photo ? 46 : 65))
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+            loadGeneration = UUID()
+            loading = false
+            loadError = "加载超时，点此重试"
+            videoRequested = false
+        }
+        defer {
+            watchdog.cancel()
+            if loadGeneration == generation { loading = false }
+        }
         var staged: URL?
         defer { if let staged { try? FileManager.default.removeItem(at: staged) } }
         do {
@@ -487,7 +500,16 @@ struct PChatFeatureMediaView: View {
                 staged = nil
             }
         } catch {
-            if !Task.isCancelled, loadGeneration == generation { failed = true; videoRequested = false }
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+            loadError = switch (error as? URLError)?.code {
+            case .timedOut, .networkConnectionLost, .notConnectedToInternet:
+                "网络不稳，点此重试"
+            case .cannotDecodeContentData:
+                photo ? "照片无法读取，点此重试" : "视频无法读取，点此重试"
+            default:
+                "下载失败，点此重试"
+            }
+            videoRequested = false
         }
     }
 }
