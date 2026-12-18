@@ -118,6 +118,23 @@ def prepare(root):
     }""", "resume chosen peer on first appearance")
     src = replace_once(src, "                showChat(chatId: chatId, highlightedMsg: chatData.highlightMsgId)", "                pchatOpenSelectedPeer(chatId: chatId, highlightedMsg: chatData.highlightMsgId)", "bind only explicit chat-list selection")
     path.write_text(src)
+    # Keep the attachment menu focused on private conversation. Remove only
+    # the contact-card and webxdc app picker entries; existing message rendering,
+    # gallery, camera, files, and voice recording remain unchanged.
+    path = root / "deltachat-ios/Chat/InputBarAccessoryView/InputBarView.swift"
+    src = path.read_text()
+    src = replace_once(src, """        if chatViewController?.dcChat.isOutBroadcast == false {
+            Button(String.localized("webxdc_app"), systemImage: "square.grid.2x2") {
+                chatViewController?.showAppPicker()
+            }
+        }
+""", "", "hide private app attachment picker")
+    src = replace_once(src, """        Button(String.localized("contact"), systemImage: "person.crop.circle") {
+            chatViewController?.showContactList()
+        }
+""", "", "hide contact attachment picker")
+    path.write_text(src)
+
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
 
 if __name__ == "__main__":
