@@ -398,6 +398,121 @@ def prepare(root):
         switch url.scheme?.lowercased() {""", "read-only exact URL from PChat reminder")
     path.write_text(src)
 
+    # Keep server/other devices untouched: the pinned dc_delete_msgs API also deletes from IMAP.
+    path = root / "deltachat-ios/Chat/ChatViewController.swift"
+    src = path.read_text()
+    src = replace_once(src, "import CallKit\n", "import CallKit\nimport Reachability\n", "check network availability for sync")
+    src = replace_once(src,
+                       'titleView.accessibilityHint = "聊天背景、我的昵称和头像"',
+                       'titleView.accessibilityHint = "同步消息、删除记录及个性化"', "advertise avatar menu")
+    src = replace_once(src,
+                       '        let menu = UIAlertController(title: "个性化", message: nil, preferredStyle: .safeActionSheet)',
+                       """        let app = UIApplication.shared.delegate as? AppDelegate
+        let reachable = app?.reachability
+        let online = reachable.map { $0.connection != .unavailable } ?? false
+        let detail = online ? "同步仅检查服务器仍可下载的消息，不会恢复本机隐藏的记录。" : "当前网络不可用。"
+        let menu = UIAlertController(title: "聊天选项", message: detail, preferredStyle: .safeActionSheet)
+        let sync = UIAlertAction(title: "同步消息", style: .default) { [weak self] _ in
+            self?.pchatRequestMessageSync()
+        }
+        sync.isEnabled = online
+        menu.addAction(sync)
+        menu.addAction(UIAlertAction(title: "删除记录", style: .default) { [weak self] _ in
+            self?.pchatConfirmClearLocalHistory()
+        })""", "put message sync and local removal in the existing avatar menu")
+    src = replace_once(src, "    private var refreshMessagesAfterEditing = false", r"""    private var pchatHiddenMessagesKey: String {
+        "PChat.hiddenMessages.\(dcContext.id).\(chatId)"
+    }
+
+    private var pchatHiddenMessageIDs: Set<Int> {
+        Set(UserDefaults.standard.array(forKey: pchatHiddenMessagesKey) as? [Int] ?? [])
+    }
+
+    private func pchatVisibleTimeline() -> [(id: Int, timestamp: TimeInterval)] {
+        let timeline = dcContext.getChatMsgsAndTimestamps(chatId: chatId, flags: DC_GCM_ADDDAYMARKER)
+        let hidden = pchatHiddenMessageIDs
+        guard !hidden.isEmpty else { return timeline }
+        // Drop a date separator when all visible messages for that date were removed.
+        var result: [(id: Int, timestamp: TimeInterval)] = []
+        var dayMarker: (id: Int, timestamp: TimeInterval)?
+        for item in timeline {
+            if item.0 == Int(DC_MSG_ID_DAYMARKER) {
+                dayMarker = item
+            } else if !hidden.contains(item.0) {
+                if let marker = dayMarker {
+                    result.append(marker)
+                    dayMarker = nil
+                }
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    private var pchatLastSyncRequestUptime: TimeInterval?
+    private func pchatRequestMessageSync() {
+        guard dcContext.isConfigured(), let app = UIApplication.shared.delegate as? AppDelegate,
+              let reachability = app.reachability, reachability.connection != .unavailable else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = pchatLastSyncRequestUptime, now - last < 5 { return }
+        pchatLastSyncRequestUptime = now
+        // Upstream calls this on its worker queue; delivery remains event-driven.
+        DispatchQueue.global(qos: .userInitiated).async {
+            DcAccounts.shared.maybeNetwork()
+        }
+        UIAccessibility.post(notification: .announcement, argument: "已请求同步消息")
+    }
+
+    private func pchatConfirmClearLocalHistory() {
+        guard !tableView.isEditing else { return }
+        // Present once the avatar action sheet has dismissed.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let showConfirmation: () -> Void = { [weak self] in self?.pchatShowClearLocalHistoryAlert() }
+            guard let sheet = self.presentedViewController as? UIAlertController else {
+                showConfirmation()
+                return
+            }
+            if sheet.isBeingDismissed, let transition = sheet.transitionCoordinator {
+                transition.animate(alongsideTransition: nil) { _ in showConfirmation() }
+            } else {
+                sheet.dismiss(animated: true, completion: showConfirmation)
+            }
+        }
+    }
+
+    private func pchatShowClearLocalHistoryAlert() {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(
+            title: "清除本机聊天记录？",
+            message: "清除当前对话在这台设备上显示的全部记录。服务器和对方设备不受影响，新消息仍会正常接收。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "清除本机记录", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            let hidden = self.pchatHiddenMessageIDs
+            let local = self.dcContext.getChatMsgs(chatId: self.chatId, flags: 0)
+            let current = Set(local.lazy.filter { $0 > Int(DC_MSG_ID_LAST_SPECIAL) }).subtracting(hidden)
+            guard !current.isEmpty else { return }
+            UserDefaults.standard.set(hidden.union(current).sorted(), forKey: self.pchatHiddenMessagesKey)
+            AudioController.stopPlaybackForDeletedMessages(messageIds: Array(current), contextId: self.dcContext.id)
+            self.refreshMessages()
+        })
+        present(alert, animated: true, completion: nil)
+    }
+
+    private var refreshMessagesAfterEditing = false""", "clear all current visible records locally without calling delete or sync")
+    src = replace_once(src, "messages = dcContext.getChatMsgsAndTimestamps(chatId: chatId, flags: DC_GCM_ADDDAYMARKER).reversed()",
+                       "messages = pchatVisibleTimeline().reversed()", "apply local visibility on chat refresh")
+    src = replace_once(src, "var msgs = dcContext.getChatMsgsAndTimestamps(chatId: chatId, flags: DC_GCM_ADDDAYMARKER)",
+                       "var msgs = pchatVisibleTimeline()", "apply local visibility on initial load")
+    src = replace_once(src, "        let msgIds = dcContext.getChatMedia(chatId: chatId, messageType: Int32(message.type), messageType2: 0, messageType3: 0)",
+                       """        let hidden = pchatHiddenMessageIDs
+        let msgIds = dcContext.getChatMedia(chatId: chatId, messageType: Int32(message.type), messageType2: 0, messageType3: 0)
+            .filter { !hidden.contains($0) }""", "exclude locally removed media from the gallery")
+    path.write_text(src)
+
     disable_calls(root, replace_once)
 
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
