@@ -1,0 +1,3 @@
+Functional source 70f8f5c5070f960d9fd40d3e0d36b43cb8468af6. Rebuild both standalone PChat variants.
+Only correct Swift catch shadowing in Daily delete error reporting; no change to approved scope.
+Supersedes failed run 50306969304. Verify both original unsigned packages; no server deployment.
