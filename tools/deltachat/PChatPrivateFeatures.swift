@@ -63,6 +63,7 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
 }
 
 
+@available(iOS 17.0, *)
 @MainActor final class PChatFeatureStore: ObservableObject {
     @Published private(set) var credentials: PChatFeatureCredentials? = featureReadCredentials()
     @Published var posts: [PChatFeatureFeedPost] = []
@@ -205,6 +206,7 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
     }
     func report(_ c:PChatFeatureCity) async { do { _ = try await request("/v1/presence",method:"POST",body:JSONEncoder().encode(c)); await refresh() } catch {self.error = "城市同步失败。"} }
 }
+@available(iOS 17.0, *)
 @MainActor final class PChatFeatureLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
@@ -284,6 +286,7 @@ private struct PChatFeaturePageHeading: View {
         .accessibilityAddTraits(.isHeader)
     }
 }
+@available(iOS 17.0, *)
 private struct PChatFeatureAvatar: View {
     @EnvironmentObject var store: PChatFeatureStore
     let mine: Bool
@@ -298,6 +301,7 @@ private func shortTime(_ value: String) -> String {
     return Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(date: .abbreviated, time: .shortened)
 }
 
+@available(iOS 17.0, *)
 struct PChatFeatureMediaView: View {
     @EnvironmentObject var store: PChatFeatureStore
     var entry: PChatFeatureEntry
@@ -385,6 +389,7 @@ struct PChatFeatureMediaView: View {
     }
 }
 
+@available(iOS 17.0, *)
 struct PChatFeatureEntryBody: View {
     var e: PChatFeatureEntry
     var compact = false
@@ -394,6 +399,7 @@ struct PChatFeatureEntryBody: View {
     }
 }
 
+@available(iOS 17.0, *)
 @MainActor
 struct PChatFeatureProfileAvatar: View {
     @EnvironmentObject private var store: PChatFeatureStore
@@ -751,6 +757,7 @@ enum PChatFeaturePhotoPreparation {
 
 // A single feature runtime belongs to both tabs. It keeps the old service's
 // realtime feed and opted-in city reporting active even while chat is shown.
+@available(iOS 17.0, *)
 @MainActor final class PChatFeatureRuntime {
     static let shared = PChatFeatureRuntime()
     let store = PChatFeatureStore()
