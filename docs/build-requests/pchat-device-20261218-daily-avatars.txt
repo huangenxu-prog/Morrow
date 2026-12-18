@@ -1,0 +1,3 @@
+Functional commit d5f29a71f77421c22550d82e73dd3550212a9170; source pinned to Delta Chat upstream 889c4b1356244fb4bf9425fa5a1c254dee4b7ae9. The build includes the compositor outer-ring fix and supersedes run 50251806232.
+Daily keeps configured server avatar and nickname; if missing, use local chat avatar/name for authenticated self or the verified bound peer in the matching business slot. No new API or write and no automatic avatar upload. Legacy Daily image already verified visible by user; photo transfer unchanged.
+Clean pinned-source prepare, git diff check, line limits and profile API checks passed. Xcode and actual device rendering pending. City pairing separately pending read-only service tests. Do not deploy or touch server.
