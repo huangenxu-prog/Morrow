@@ -8,6 +8,7 @@ this patch as evidence of an enforced two-person access policy.
 import argparse
 from pathlib import Path
 import subprocess
+from prepare_no_calls import disable_calls
 
 BASELINE = "889c4b1356244fb4bf9425fa5a1c254dee4b7ae9"
 
@@ -396,6 +397,8 @@ def prepare(root):
 
         switch url.scheme?.lowercased() {""", "read-only exact URL from PChat reminder")
     path.write_text(src)
+
+    disable_calls(root, replace_once)
 
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
 
