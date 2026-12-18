@@ -20,6 +20,38 @@ concurrency:
   group: deltachat-device-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  daily-server:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build PChat daily deletion')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Verify access control, deletion and restart
+        working-directory: server
+        run: |
+          set -euo pipefail
+          go test -race ./...
+          python3 smoke_test.py
+      - name: Package tested Linux amd64 server (not deployed)
+        run: |
+          set -euo pipefail
+          mkdir -p daily-dist
+          (cd server && CGO_ENABLED=1 GOARCH=amd64 go build -trimpath -o ../daily-dist/morrow .)
+          git rev-parse HEAD > daily-dist/BUILD_COMMIT
+          (cd daily-dist && sha256sum morrow BUILD_COMMIT > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PChat-daily-delete-server-linux-amd64
+          path: daily-dist/
+          if-no-files-found: error
+          retention-days: 14
   device:
     runs-on: macos-15
     timeout-minutes: 120

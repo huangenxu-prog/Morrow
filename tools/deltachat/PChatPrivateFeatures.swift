@@ -248,6 +248,27 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
             return true
         } catch { self.error = "发布失败，请保留草稿重试。"; return false }
     }
+    func canDelete(_ post: PChatFeatureFeedPost) -> Bool {
+        guard let current = credentials?.user, current == pchatBusinessSlot else { return false }
+        return post.author == current
+    }
+
+    func deletePost(_ post: PChatFeatureFeedPost) async {
+        guard canDelete(post), let token = credentials?.token else { return }
+        do {
+            _ = try await request("/v1/feed", method: "DELETE",
+                                  body: JSONEncoder().encode(["id": post.id]), timeout: 15)
+            guard credentials?.token == token else { return }
+            // A poll begun before the deletion was acknowledged must not restore this row.
+            appliedSerial = refreshSerial
+            posts.removeAll { $0.id == post.id }
+            await refresh(silent: true)
+        } catch {
+            guard credentials?.token == token else { return }
+            error = "未确认删除。请刷新日常后再试。"
+        }
+    }
+
     func setLike(_ post: PChatFeatureFeedPost) async {
         guard let user = credentials?.user else { return }
         do {
@@ -617,6 +638,8 @@ struct PChatFeatureDaily: View {
     @State private var sending = false
     @State private var attempted = false
     @State private var interactionBusy = false
+    @State private var deleteCandidate: PChatFeatureFeedPost?
+    @State private var deletePrompt = false
     @State private var commentPost: PChatFeatureFeedPost?
     @State private var commentText = ""
     @State private var commentID = UUID().uuidString
@@ -648,6 +671,19 @@ struct PChatFeatureDaily: View {
                                 Text(shortTime(post.created)).font(.caption2).foregroundStyle(quiet)
                             }
                             Spacer()
+                            if store.canDelete(post) {
+                                Button {
+                                    deleteCandidate = post
+                                    deletePrompt = true
+                                } label: {
+                                    Text("删除记录").font(.caption)
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(quiet)
+                                .disabled(interactionBusy)
+                            }
                         }
                         if !post.text.isEmpty {
                             Text(post.text).font(.body).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
@@ -697,6 +733,19 @@ struct PChatFeatureDaily: View {
         .onAppear { profileFallbacks = localProfiles() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             profileFallbacks = localProfiles()
+        }
+        .confirmationDialog("删除这条日常？", isPresented: $deletePrompt, titleVisibility: .visible, presenting: deleteCandidate) { post in
+            Button("取消", role: .cancel) { deleteCandidate = nil }
+            Button("删除", role: .destructive) {
+                deleteCandidate = nil
+                interactionBusy = true
+                Task {
+                    await store.deletePost(post)
+                    interactionBusy = false
+                }
+            }
+        } message: { _ in
+            Text("删除后，这条记录会从双方的日常里消失。")
         }
         .sheet(isPresented: $editing) {
             NavigationStack {

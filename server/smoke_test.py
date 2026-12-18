@@ -4,9 +4,9 @@ with tempfile.TemporaryDirectory() as d:
     exe=pathlib.Path(d)/'morrow'; subprocess.run(['go','build','-o',str(exe),'.'],cwd=root,check=True)
     env=dict(os.environ,MORROW_DATA=d,MORROW_TOKEN_1='a'*40,MORROW_TOKEN_2='b'*40,MORROW_LISTEN='127.0.0.1:28765')
     p=subprocess.Popen([str(exe)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    def call(path,token='a'*40,data=None,raw=False):
+    def call(path,token='a'*40,data=None,raw=False,method=None):
         if data is not None and not isinstance(data,bytes):data=json.dumps(data).encode()
-        req=urllib.request.Request('http://127.0.0.1:28765'+path,data=data,headers={'Authorization':'Bearer '+token})
+        req=urllib.request.Request('http://127.0.0.1:28765'+path,data=data,headers={'Authorization':'Bearer '+token},method=method)
         with urllib.request.urlopen(req,timeout=3) as r:return r.read() if raw else json.load(r)
     try:
         for _ in range(30):
@@ -24,6 +24,18 @@ with tempfile.TemporaryDirectory() as d:
         assert len([x for x in call('/v1/messages') if x['created']>cutoff])==1
         media=call('/v1/media?kind=image',data=b'fake-image-test')['id'];assert call('/v1/media/'+media,'b'*40,raw=True)==b'fake-image-test'
         call('/v1/posts',data=dict(id='post-000000000001',kind='image',body=media));assert len(call('/v1/posts','b'*40))==1
+        daily = {"id":"daily-delete-000001","text":"Temporary daily entry","media":[dict(id=media,kind="image")]}
+        call('/v1/feed',data=daily)
+        try:
+            call('/v1/feed','b'*40,dict(id=daily['id']),method='DELETE')
+            raise AssertionError('non-author daily delete')
+        except urllib.error.HTTPError as e:assert e.code==404
+        assert any(p['id']==daily['id'] for p in call('/v1/feed','b'*40))
+        assert call('/v1/feed',data=dict(id=daily['id']),method='DELETE')=={'ok':True}
+        assert call('/v1/feed',data=dict(id=daily['id']),method='DELETE')=={'ok':True}
+        for token in ('a'*40,'b'*40):
+            assert all(p['id']!=daily['id'] for p in call('/v1/feed',token))
+        assert call('/v1/media/'+media,'b'*40,raw=True)==b'fake-image-test'
         city=dict(id='CN/浙江省/杭州市',name='杭州市');call('/v1/presence',data=city);assert call('/v1/cities')==[]
         call('/v1/presence','b'*40,city);assert len(call('/v1/cities'))==1
         call('/v1/presence','b'*40,city);assert len(call('/v1/cities'))==1
@@ -32,6 +44,8 @@ with tempfile.TemporaryDirectory() as d:
         assert len(call('/v1/cities'))==2
         p.terminate();p.wait();p=subprocess.Popen([str(exe)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);time.sleep(.3)
         assert len(call('/v1/messages'))==2 and len(call('/v1/cities'))==2
+        assert all(p['id']!=daily['id'] for p in call('/v1/feed','b'*40))
+        print('PASS: daily author-only delete, both accounts, repeat and persistence; shared media preserved')
         # Cross the legacy 200-row boundary and simulate a local clear cursor.
         for i in range(205):
             call('/v1/messages',data=dict(id=f'history-test-{i:06}',kind='text',body=str(i)))

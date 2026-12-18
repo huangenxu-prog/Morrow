@@ -86,13 +86,47 @@ func (s *Server) feed(w http.ResponseWriter,r *http.Request,user string) {
         inserted,err:=s.db.query("INSERT OR IGNORE INTO posts(id,author,kind,body,created) VALUES(?,?,?,?,?) RETURNING id",v.ID,user,"album",string(body),now())
         if err!=nil {fail(w,500,"storage error");return}
         rows,err:=s.db.query("SELECT author,kind,body FROM posts WHERE id=?",v.ID)
-        if err!=nil || len(rows)!=1 {fail(w,500,"storage error");return}
+        if err!=nil {fail(w,500,"storage error");return}
+        if len(rows)!=1 {fail(w,409,"id conflict");return}
         if rows[0][0]!=user || rows[0][1]!="album" || rows[0][2]!=string(body) {fail(w,409,"id conflict");return}
         if len(inserted)==1 {s.events.publish()}
         write(w,map[string]bool{"ok":true})
+    case http.MethodDelete:
+        s.deleteFeedPost(w, r, user)
     default:fail(w,405,"method")
     }
 }
+const deletedFeedSchema = "CREATE TABLE IF NOT EXISTS deleted_feed_posts(id TEXT PRIMARY KEY,author TEXT NOT NULL)"
+const deleteFeedCleanup = `CREATE TRIGGER IF NOT EXISTS morrow_feed_delete_cleanup AFTER DELETE ON posts
+BEGIN
+    INSERT INTO deleted_feed_posts(id,author) VALUES(OLD.id,OLD.author);
+    DELETE FROM post_likes WHERE post_id=OLD.id;
+    DELETE FROM post_comments WHERE post_id=OLD.id;
+END`
+const preventDeletedFeedResurrection = `CREATE TRIGGER IF NOT EXISTS morrow_feed_no_resurrection BEFORE INSERT ON posts
+WHEN EXISTS(SELECT 1 FROM deleted_feed_posts WHERE id=NEW.id)
+BEGIN
+    SELECT RAISE(IGNORE);
+END`
+
+// Dropping media here would break any other posts or messages referencing it.
+// The SQLite trigger also reserves the old ID and cleans up interactions atomically.
+func (s *Server) deleteFeedPost(w http.ResponseWriter, r *http.Request, user string) {
+    var input struct { ID string `json:"id"` }
+    if !decode(w, r, &input) { return }
+    if !validFeedID(input.ID) { fail(w, 400, "invalid post"); return }
+    changed, err := s.db.query("DELETE FROM posts WHERE id=? AND author=? RETURNING id", input.ID, user)
+    if err != nil { fail(w, 500, "storage error"); return }
+    if len(changed) == 1 {
+        s.events.publish()
+    } else {
+        rows, err := s.db.query("SELECT id FROM deleted_feed_posts WHERE id=? AND author=?", input.ID, user)
+        if err != nil { fail(w, 500, "storage error"); return }
+        if len(rows) != 1 { fail(w, 404, "post not found"); return }
+    }
+    write(w, map[string]bool{"ok": true})
+}
+
 func (s *Server) feedLike(w http.ResponseWriter,r *http.Request,user string) {
     if r.Method!="POST" {fail(w,405,"method");return}
     var v struct { Post string `json:"post"`; Liked *bool `json:"liked"` }
@@ -100,7 +134,7 @@ func (s *Server) feedLike(w http.ResponseWriter,r *http.Request,user string) {
     if !validFeedID(v.Post) || v.Liked==nil {fail(w,400,"invalid like");return}
     if !s.postExists(w,v.Post) {return}
     var err error
-    if *v.Liked {_,err=s.db.query("INSERT OR IGNORE INTO post_likes(post_id,author) VALUES(?,?)",v.Post,user)} else {_,err=s.db.query("DELETE FROM post_likes WHERE post_id=? AND author=?",v.Post,user)}
+    if *v.Liked {_,err=s.db.query("INSERT OR IGNORE INTO post_likes(post_id,author) SELECT ?,? WHERE EXISTS(SELECT 1 FROM posts WHERE id=?)",v.Post,user,v.Post)} else {_,err=s.db.query("DELETE FROM post_likes WHERE post_id=? AND author=?",v.Post,user)}
     if err!=nil {fail(w,500,"storage error");return}
     s.events.publish()
     write(w,map[string]bool{"ok":true})
@@ -111,10 +145,11 @@ func (s *Server) feedComment(w http.ResponseWriter,r *http.Request,user string) 
     if !decode(w,r,&v) {return}
     if !validFeedID(v.ID) || !validFeedID(v.Post) || len(v.Text)>4000 || strings.TrimSpace(v.Text)=="" || strings.ContainsRune(v.Text,0) {fail(w,400,"invalid comment");return}
     if !s.postExists(w,v.Post) {return}
-    inserted,err:=s.db.query("INSERT OR IGNORE INTO post_comments(id,post_id,author,body,created) VALUES(?,?,?,?,?) RETURNING id",v.ID,v.Post,user,v.Text,now())
+    inserted,err:=s.db.query("INSERT OR IGNORE INTO post_comments(id,post_id,author,body,created) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM posts WHERE id=?) RETURNING id",v.ID,v.Post,user,v.Text,now(),v.Post)
     if err!=nil {fail(w,500,"storage error");return}
     rows,err:=s.db.query("SELECT post_id,author,body FROM post_comments WHERE id=?",v.ID)
-    if err!=nil || len(rows)!=1 {fail(w,500,"storage error");return}
+    if err!=nil {fail(w,500,"storage error");return}
+    if len(rows)!=1 {fail(w,404,"post not found");return}
     if rows[0][0]!=v.Post || rows[0][1]!=user || rows[0][2]!=v.Text {fail(w,409,"id conflict");return}
     if len(inserted)==1 {s.events.publish()}
     write(w,map[string]bool{"ok":true})
