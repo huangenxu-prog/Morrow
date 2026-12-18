@@ -1,5 +1,9 @@
 name: PChat Delta Chat device IPA
 on:
+  # Keep iteration builds manual. Only an explicit device request can also trigger CI.
+  push:
+    branches: [rebuild/pchat-deltachat]
+    paths: ['docs/build-requests/pchat-device-*.txt']
   workflow_dispatch:
     inputs:
       app_identifier_prefix:
