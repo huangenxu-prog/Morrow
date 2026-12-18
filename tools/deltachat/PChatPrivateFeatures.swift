@@ -40,10 +40,20 @@ struct PChatFeatureProfileSnapshot: Codable {
     let profiles: [PChatFeaturePersonProfile]
 }
 
+private let pchatBusinessSlot = Bundle.main.object(forInfoDictionaryKey: "PChatBusinessAccountSlot") as? String
+
+private let pchatFeatureService = pchatBusinessSlot == "2" ? "Morrow.PChat.Business.2" : "Morrow"
+
 private func featureReadCredentials() -> PChatFeatureCredentials? {
+    guard pchatFeatureService != "Morrow" else { return featureReadCredentials(service: "Morrow") }
+    // Keep the legacy identity usable until a server-verified replacement has been saved.
+    return featureReadCredentials(service: pchatFeatureService) ?? featureReadCredentials(service: "Morrow")
+}
+
+private func featureReadCredentials(service: String) -> PChatFeatureCredentials? {
     let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "Morrow",
+        kSecAttrService as String: service,
         kSecAttrAccount as String: "device",
         kSecReturnData as String: true
     ]
@@ -58,7 +68,7 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
     let data = try JSONEncoder().encode(value)
     let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "Morrow",
+        kSecAttrService as String: pchatFeatureService,
         kSecAttrAccount as String: "device"
     ]
     let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
@@ -95,6 +105,30 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
         posts = []; cities = []; profiles = []
         refreshSerial += 1
         appliedSerial = refreshSerial
+    }
+
+    func bindPurpleBusinessAccount(_ secret: String) async throws {
+        guard pchatBusinessSlot == "2", let previous = credentials, previous.user != "2" else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        let token = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (32...256).contains(token.utf8.count), token.utf8.allSatisfy({ (33...126).contains($0) }),
+              let url = URL(string: previous.endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/v1/profiles"),
+              url.scheme == "https", url.host != nil else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+              response.url == url, credentials?.token == previous.token,
+              let profile = try? JSONDecoder().decode(PChatFeatureProfileSnapshot.self, from: data),
+              profile.me == "2", Set(profile.profiles.map(\.id)) == Set(["1", "2"]) else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        try activate(PChatFeatureCredentials(endpoint: previous.endpoint, token: token, user: "2"))
+        profiles = profile.profiles
     }
 
     private func configure(_ c: PChatFeatureCredentials) {
@@ -291,6 +325,10 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
         localDeadline?.cancel()
         localDeadline = nil
         resolving = false
+    }
+
+    func showWrongBusinessAccount() {
+        status = "请先校正紫版身份，再上报城市。"
     }
 
     func showReportResult(_ city: PChatFeatureCity, sent: Bool) {
@@ -726,6 +764,7 @@ struct PChatFeatureFootprints: View {
         span: MKCoordinateSpan(latitudeDelta: 45, longitudeDelta: 55)
     ))
     @State private var selectedCity: PChatFeatureCity?
+    @State private var correctingPurpleAccount = false
     @AppStorage("cityEnabled") private var cityEnabled = false
     @EnvironmentObject private var locator: PChatFeatureLocator
     var body: some View {
@@ -785,6 +824,11 @@ struct PChatFeatureFootprints: View {
                 }
                 Toggle("授权同城点亮", isOn: $cityEnabled).tint(sage)
                     .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 12))
+                if pchatBusinessSlot == "2", store.credentials?.user == "1" {
+                    Button("校正紫版身份") { correctingPurpleAccount = true }
+                        .font(.subheadline.weight(.medium)).foregroundStyle(ink)
+                    Text("紫版目前使用账号 1；请绑定账号 2。").font(.footnote).foregroundStyle(quiet)
+                }
                 if cityEnabled {
                     Button("更新当前城市") { locator.locate() }.font(.subheadline.weight(.medium)).foregroundStyle(ink)
                     if !locator.status.isEmpty {
@@ -795,6 +839,9 @@ struct PChatFeatureFootprints: View {
         }
         .background(warmPaper)
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $correctingPurpleAccount) {
+            PChatPurpleBusinessRepair(store: store)
+        }
         .sheet(item: $selectedCity) { city in
             VStack(alignment: .leading, spacing: 12) {
                 PChatFeaturePageHeading(title: city.name, subtitle: city.first.isEmpty ? "历史足迹 · 日期待补录" : "首次点亮 · " + String(city.first.prefix(10)))
@@ -827,6 +874,51 @@ struct PChatFeatureFootprints: View {
         }
     }
 }
+@available(iOS 17.0, *)
+@MainActor private struct PChatPurpleBusinessRepair: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: PChatFeatureStore
+    @State private var secret = ""
+    @State private var busy = false
+    @State private var message = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Text("仅校正紫版的日常和时光。不会更换聊天账号。")
+                SecureField("账号 2 的访问密钥", text: $secret)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .disabled(busy)
+                if !message.isEmpty { Text(message).foregroundStyle(.red) }
+                Button(busy ? "正在核对…" : "核对并绑定") {
+                    busy = true
+                    message = ""
+                    Task {
+                        defer { busy = false }
+                        do {
+                            try await store.bindPurpleBusinessAccount(secret)
+                            secret = ""
+                            dismiss()
+                        } catch let error as URLError where error.code == .userAuthenticationRequired {
+                            message = "服务端未确认这是账号 2；原身份未更改。"
+                        } catch {
+                            message = "暂时无法核对或保存，原身份未更改。"
+                        }
+                    }
+                }.disabled(busy || secret.isEmpty)
+            }
+            .navigationTitle("校正紫版身份")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.disabled(busy)
+                }
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+}
+
 struct PChatFeatureCityPin: Identifiable { var id: String; var name: String; var coordinate: CLLocationCoordinate2D }
 
 
@@ -923,6 +1015,10 @@ enum PChatFeaturePhotoPreparation {
         locator.onCity = { [weak self] city in
             guard let self, UserDefaults.standard.bool(forKey: "cityEnabled"),
                   UIApplication.shared.applicationState == .active else { return }
+            if pchatBusinessSlot == "2", self.store.credentials?.user != "2" {
+                self.locator.showWrongBusinessAccount()
+                return
+            }
             Task {
                 let sent = await self.store.report(city)
                 self.locator.showReportResult(city, sent: sent)
@@ -944,13 +1040,14 @@ enum PChatFeaturePhotoPreparation {
         }
 
         let enabled = UserDefaults.standard.bool(forKey: "cityEnabled")
-        let nextCityIdentity = identity.map { $0 + (enabled ? "|on" : "|off") }
+        let canUseCity = pchatBusinessSlot != "2" || store.credentials?.user == "2"
+        let nextCityIdentity = canUseCity ? identity.map { $0 + (enabled ? "|on" : "|off") } : nil
         if nextCityIdentity != cityIdentity {
             cityTask?.cancel()
             cityTask = nil
             locator.stop()
             cityIdentity = nextCityIdentity
-            guard identity != nil else { return }
+            guard identity != nil, canUseCity else { return }
             if enabled {
                 cityTask = Task {
                     while !Task.isCancelled {
