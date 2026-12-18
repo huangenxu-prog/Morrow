@@ -1,0 +1,5 @@
+Functional commit 10b68d862ffce05f8740a35796d4ba9e9892a8e4. Base 00d0d7cc097c33d7132f5e3fafa353d354ac564c.
+One 34pt glass circle for all three controls, one SF glyph size and weight, 44pt available hit area. Attachment uses a transparent native two-action menu control without its own visible chrome.
+Clean pinned upstream generation, git diff and source assertions passed. Native runtime appearance remains unverified until iPhone test.
+Daily photo now displayed on user's phone; leave photo code unchanged. Purple identity was not confirmed by verified response; await read-only service diagnostics. No server changes.
+Both standalone unsigned variants; verify contents and SHA before delivery.
