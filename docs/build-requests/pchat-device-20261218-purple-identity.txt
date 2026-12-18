@@ -1,0 +1,5 @@
+Build green + purple unsigned standalone after authenticated city-pair investigation.
+Functional SHA 02d2cb0745dc1c1c97f6a80224e8896fe1b2d293; base 0fea49cf7f14275365a412907df560d441e6cc97 (composer and photo retries); supersedes 50238887891.
+Server evidence from the owner: one fresh Hangzhou presence, 0 cities; manual purple update used business slot 1. Server matches two distinct authenticated slots; do not weaken that rule.
+Purple repair verifies the existing HTTPS service returns slot 2 before storing an isolated keychain entry. No credentials embedded, output, or accessed. No Delta Chat identity changes, no production deployment or migration. Green's legacy keychain path retained. Pending existing-token entry by user, native CI, IPA verification and real-world match.
+Local clean pinned-source prepare, Python parse/diff/line checks passed.
