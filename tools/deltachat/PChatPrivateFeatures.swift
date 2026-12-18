@@ -149,8 +149,9 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
         }
         return data
     }
-    func displayName(_ id: String) -> String {
+    func displayName(_ id: String, fallback: String? = nil) -> String {
         if let p = profiles.first(where: { $0.id == id }), !p.name.isEmpty { return p.name }
+        if let fallback, !fallback.isEmpty { return fallback }
         return id == credentials?.user ? "我" : "对方"
     }
     private func applyProfiles(_ snapshot: PChatFeatureProfileSnapshot, for token: String) {
@@ -422,13 +423,14 @@ private struct PChatFeaturePageHeading: View {
         .accessibilityAddTraits(.isHeader)
     }
 }
-@available(iOS 17.0, *)
-private struct PChatFeatureAvatar: View {
-    @EnvironmentObject var store: PChatFeatureStore
-    let mine: Bool
-    var body: some View {
-        PChatFeatureProfileAvatar(id: mine ? (store.credentials?.user ?? "1") : (store.credentials?.user == "1" ? "2" : "1"))
-    }
+struct PChatLocalDailyProfile {
+    var name: String? = nil
+    var avatar: UIImage? = nil
+}
+
+struct PChatLocalDailyProfiles {
+    var own = PChatLocalDailyProfile()
+    var other = PChatLocalDailyProfile()
 }
 private func shortTime(_ value: String) -> String {
     let parser = ISO8601DateFormatter()
@@ -568,11 +570,12 @@ struct PChatFeatureProfileAvatar: View {
     @EnvironmentObject private var store: PChatFeatureStore
     let id: String
     var size: CGFloat = 34
+    var fallback: UIImage? = nil
     @State private var image: UIImage?
     private var avatar: String { store.profiles.first { $0.id == id }?.avatar ?? "" }
     var body: some View {
         Group {
-            if let image {
+            if let image = image ?? fallback {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Circle().fill(Color(.systemGray5))
@@ -595,6 +598,14 @@ struct PChatFeatureProfileAvatar: View {
 @available(iOS 17.0, *)
 struct PChatFeatureDaily: View {
     @EnvironmentObject var store: PChatFeatureStore
+    let localProfiles: @MainActor () -> PChatLocalDailyProfiles
+    @State private var profileFallbacks = PChatLocalDailyProfiles()
+
+    private func fallback(for author: String) -> PChatLocalDailyProfile {
+        guard let current = store.credentials?.user, current == pchatBusinessSlot,
+              ["1", "2"].contains(author) else { return PChatLocalDailyProfile() }
+        return author == current ? profileFallbacks.own : profileFallbacks.other
+    }
     @State private var editing = false
     @State private var text = ""
     @State private var photos: [PhotosPickerItem] = []
@@ -623,13 +634,14 @@ struct PChatFeatureDaily: View {
                         .frame(maxWidth: .infinity).padding(.vertical, 42)
                 }
                 ForEach(store.posts.reversed()) { post in
-                    let mine = post.author == store.credentials?.user
+                    let local = fallback(for: post.author)
                     let liked = post.likes.contains(store.credentials?.user ?? "")
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 9) {
-                            PChatFeatureAvatar(mine: mine)
+                            PChatFeatureProfileAvatar(id: post.author, fallback: local.avatar)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(store.displayName(post.author)).font(.subheadline.weight(.semibold)).foregroundStyle(forest)
+                                Text(store.displayName(post.author, fallback: local.name))
+                                    .font(.subheadline.weight(.semibold)).foregroundStyle(forest)
                                 Text(shortTime(post.created)).font(.caption2).foregroundStyle(quiet)
                             }
                             Spacer()
@@ -664,7 +676,8 @@ struct PChatFeatureDaily: View {
                         if !post.comments.isEmpty {
                             VStack(alignment: .leading, spacing: 7) {
                                 ForEach(post.comments) { comment in
-                                    Text(store.displayName(comment.author) + "：" + comment.text).foregroundStyle(.primary)
+                                    let name = store.displayName(comment.author, fallback: fallback(for: comment.author).name)
+                                    Text(name + "：" + comment.text).foregroundStyle(.primary)
                                 }
                             }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(10).background(warmPaper, in: RoundedRectangle(cornerRadius: 8))
@@ -678,6 +691,10 @@ struct PChatFeatureDaily: View {
         }
         .background(.white)
         .toolbar(.hidden, for: .navigationBar)
+        .onAppear { profileFallbacks = localProfiles() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            profileFallbacks = localProfiles()
+        }
         .sheet(isPresented: $editing) {
             NavigationStack {
                 Form {
@@ -1072,6 +1089,7 @@ enum PChatFeaturePhotoPreparation {
     let isDaily: Bool
     @ObservedObject var store: PChatFeatureStore
     let locator: PChatFeatureLocator
+    let localProfiles: @MainActor () -> PChatLocalDailyProfiles
 
     var body: some View {
         Group {
@@ -1088,7 +1106,7 @@ enum PChatFeaturePhotoPreparation {
             } else {
                 NavigationStack {
                     if isDaily {
-                        PChatFeatureDaily()
+                        PChatFeatureDaily(localProfiles: localProfiles)
                     } else {
                         PChatFeatureFootprints().environmentObject(locator)
                     }
