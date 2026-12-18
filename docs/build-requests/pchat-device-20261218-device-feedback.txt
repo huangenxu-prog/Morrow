@@ -1,0 +1,7 @@
+Both standalone unsigned PChat IPAs after 2026-12-18 device feedback.
+Functional SHA 79ca17722eac0cd7ae0168d6b78f78d10efb4a45, base 1170cf77f9e7b311957a0c00034d02516722fe2a.
+Voice switch: smaller visible circle; existing hold/release/cancel unchanged.
+Daily: bounded authenticated photo download, off-main orientation-aware preview, existing retry on failure.
+Shared footprints: visible permission/location/report outcome, explicit geocoded parent city where available. Shared two-user consent and time-window rules unchanged; no production access.
+Local: clean pinned-upstream preparation and diff check passed; Swift/Xcode and device follow-up pending. Production media root cause and actual Hangzhou match unverified.
+Next: verify both IPA artifacts and report first terminal result. No deployment.
