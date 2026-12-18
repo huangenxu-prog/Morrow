@@ -243,6 +243,98 @@ def prepare(root):
     src = replace_once(src, "                    self?.dcContext.markSeenMessages(messageIds: visibleMessagesIds)", "                    guard let self else { return }\n                    self.dcContext.markSeenMessages(messageIds: visibleMessagesIds)\n                    NotificationCenter.default.post(name: AppCoordinator.pchatUnreadCountChanged, object: nil)", "refresh badge after visible messages marked seen")
     path.write_text(src)
 
+    # Keep the upstream bubbles and status symbols. Only change the clock
+    # shown inside the conversation; date separators still show the day.
+    path = root / "deltachat-ios/Chat/Views/StatusView.swift"
+    src = path.read_text()
+    src = replace_once(src, "    public func prepareForReuse() {", """    private static func pchatClock(_ date: Date) -> String {
+        let parts = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+
+    public func prepareForReuse() {""", "add fixed local 24-hour chat clock")
+    src = replace_once(src, "dateLabel.text = message.formattedSentDate()", "dateLabel.text = Self.pchatClock(message.sentDate)", "display chat clock")
+    src = replace_once(src, "message.formattedSentDate()", "pchatClock(message.sentDate)", "use the same time for VoiceOver")
+    path.write_text(src)
+
+    path = root / "deltachat-ios/Chat/Views/Cells/BaseMessageCell.swift"
+    src = path.read_text()
+    src = replace_once(src, "    private var timer: Timer?\n", "", "remove relative timestamp timer storage")
+    src = replace_once(src, """            let timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                guard let self else { return }
+
+                self.statusView.dateLabel.text = msg.formattedSentDate()
+            }
+
+            self.timer = timer
+""", "", "stop replacing the clock with relative time")
+    src = replace_once(src, "        timer?.invalidate()\n        timer = nil\n", "", "remove unused relative timestamp cleanup")
+    path.write_text(src)
+
+    # The direct conversation already uses native Quick Look for image previews
+    # and the existing secure call/navigation actions. Reuse the same message ID
+    # for retries; do not create a new outgoing message or change its encryption.
+    path = root / "deltachat-ios/Chat/ChatViewController.swift"
+    src = path.read_text()
+    src = replace_once(src, """        if message.state == DC_STATE_OUT_FAILED {
+            info(for: message.id)
+        } else if message.type == DC_MSG_VCARD {""", """        if message.state == DC_STATE_OUT_FAILED {
+            pchatOfferRetry(message.id)
+        } else if message.type == DC_MSG_VCARD {""", "offer retry when failed text is tapped")
+    src = replace_once(src, """        if message.state == DC_STATE_OUT_FAILED {
+            info(for: message.id)
+        }
+    }
+}
+
+// MARK: - MediaPickerDelegate""", """        if message.state == DC_STATE_OUT_FAILED {
+            pchatOfferRetry(message.id)
+        }
+    }
+
+    private func pchatOfferRetry(_ id: Int) {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "发送失败", message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "重发", style: .default) { [weak self] _ in
+            guard let self, self.dcChat.canSend, self.dcChat.isEncrypted else { return }
+            let msg = self.dcContext.getMessage(id: id)
+            guard msg.isValid, msg.chatId == self.chatId,
+                  msg.isFromCurrentSender, msg.state == DC_STATE_OUT_FAILED else { return }
+            self.resendSingle(id)
+        })
+        alert.addAction(UIAlertAction(title: "查看详情", style: .default) { [weak self] _ in
+            self?.info(for: id)
+        })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(alert, animated: true)
+    }
+}
+
+// MARK: - MediaPickerDelegate""", "retry the same failed encrypted message, preserving failure details")
+    path.write_text(src)
+
+    path = root / "deltachat-ios/Chat/Views/Cells/TextMessageCell.swift"
+    src = path.read_text()
+    src = replace_once(src, """        if msg.type == DC_MSG_CALL {
+            msg.text = "📞 " + (msg.text ?? "")
+        }""", """        // Delta Chat supplies this exact localized stock string. Do not infer
+        // missed calls from arbitrary user text or tint other call outcomes.
+        let isMissed = msg.type == DC_MSG_CALL && msg.text == String.localized("missed_call")
+        if msg.type == DC_MSG_CALL {
+            msg.text = "📞 " + (msg.text ?? "")
+        }""", "identify only native missed call events")
+    src = replace_once(src, """                     highlight: highlight)
+    }
+}""", """                     highlight: highlight)
+        if isMissed, let text = messageLabel.attributedText {
+            let colored = NSMutableAttributedString(attributedString: text)
+            colored.addAttribute(.foregroundColor, value: UIColor.systemRed, range: NSRange(location: 0, length: colored.length))
+            messageLabel.attributedText = colored
+        }
+    }
+}""", "mark missed call text without changing normal call styling")
+    path.write_text(src)
+
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
 
 if __name__ == "__main__":
