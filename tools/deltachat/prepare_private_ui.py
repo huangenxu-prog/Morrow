@@ -380,6 +380,23 @@ def prepare(root):
                        "read already available local chat avatars for Daily")
     path.write_text(src)
 
+    path = root / "deltachat-ios/AppDelegate.swift"
+    src = path.read_text()
+    src = replace_once(src, """        logger.info("➡️ open url")
+
+        switch url.scheme?.lowercased() {""", """        logger.info("➡️ open url")
+
+        // The reminder page can only bring the app forward, not select a peer or send data.
+        if let launchScheme = Bundle.main.object(forInfoDictionaryKey: "PChatLaunchScheme") as? String,
+           url.scheme?.lowercased() == launchScheme {
+            guard url.absoluteString == launchScheme + "://open", let appCoordinator else { return false }
+            appCoordinator.showTab(index: appCoordinator.chatsTab)
+            return true
+        }
+
+        switch url.scheme?.lowercased() {""", "read-only exact URL from PChat reminder")
+    path.write_text(src)
+
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
 
 if __name__ == "__main__":
