@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/deltachat-device.yml'
       - 'tools/deltachat/prepare_standalone.py'
+      - 'tools/deltachat/prepare_private_ui.py'
   workflow_dispatch:
     inputs:
       app_identifier_prefix:
