@@ -265,7 +265,7 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
             await refresh(silent: true)
         } catch {
             guard credentials?.token == token else { return }
-            error = "未确认删除。请刷新日常后再试。"
+            self.error = "未确认删除。请刷新日常后再试。"
         }
     }
 
