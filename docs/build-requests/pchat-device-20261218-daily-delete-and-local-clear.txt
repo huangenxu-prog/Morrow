@@ -1,0 +1,4 @@
+Functional source b2f26e7a665a68e7ebb4989b850a02888806e749.
+Package both standalone iPhone variants and a separate candidate for the existing Daily service.
+Daily deletion is author-only, asks before deleting, and updates the shared feed. Device-local chat clear hides all current messages in the direct thread only; no server deletion, no core erasure, native message reception preserved. Both chat actions are inside the existing avatar menu.
+Go race tests, HTTP restart smoke, pinned prepare for both variants and diff checks passed; device behavior remains unverified. Do not deploy or delete real data.
