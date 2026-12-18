@@ -1,0 +1,10 @@
+PChat standalone device IPA request, 2026-12-18
+
+Application source: 3f2a56f1a3cb818218ef91c4962275dcc92008fa
+Workflow source: 9f41d3ef52447c2106a84020004857b0344ffb8e
+Branch: rebuild/pchat-deltachat
+Delta Chat baseline: 889c4b1356244fb4bf9425fa5a1c254dee4b7ae9
+
+Completed: stable 24-hour chat clock; same-message retry with failure details; missed calls tinted red. Retain the direct conversation, three tabs, bound-peer unread count, hold-to-talk, existing secure call button and native Quick Look. No main branch, backend, signing, account, or production changes.
+Checks: generated UI successfully against pinned clean upstream; generated and wrapper git diff --check passed. No Xcode/simulator or device verification yet.
+Next: build existing green/purple standalone variants, verify package and metadata, and test on iPhone. Standalone build does not test APNs. Do not infer a private relay or authorization policy from UI changes.
