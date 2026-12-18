@@ -81,8 +81,8 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
     private let session = URLSession(configuration: .ephemeral)
     private let photoSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 15
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 45
         return URLSession(configuration: config)
     }()
     private var refreshSerial = 0
@@ -464,7 +464,7 @@ struct PChatFeatureMediaView: View {
         defer { if let staged { try? FileManager.default.removeItem(at: staged) } }
         do {
             let isPhoto = entry.kind == "image"
-            let data = try await store.request("/v1/media/\(entry.body)", timeout: isPhoto ? 8 : 60, photo: isPhoto)
+            let data = try await store.request("/v1/media/\(entry.body)", timeout: isPhoto ? 12 : 60, photo: isPhoto)
             try Task.checkCancellation()
             guard loadGeneration == generation, !data.isEmpty, data.count <= 50 * 1024 * 1024 else { throw URLError(.cannotDecodeContentData) }
             if entry.kind == "image" {
