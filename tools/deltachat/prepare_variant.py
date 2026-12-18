@@ -85,6 +85,13 @@ def prepare(root, variant, prefix, renderer):
     app_info = plistlib.loads(info.read_bytes())
     app_info["CFBundleDisplayName"] = name
     app_info["PChatBusinessAccountSlot"] = "2" if variant == "purple" else "1"
+    launch_scheme = "artfish-pchat-test" if variant == "purple" else "artfish-pchat"
+    app_info["PChatLaunchScheme"] = launch_scheme
+    app_info.setdefault("CFBundleURLTypes", []).append({
+        "CFBundleTypeRole": "Viewer",
+        "CFBundleURLName": bundle + ".open",
+        "CFBundleURLSchemes": [launch_scheme],
+    })
     info.write_bytes(plistlib.dumps(app_info, sort_keys=False))
     # Preserve approved PChat artwork and let iOS derive alternate appearances.
     env = dict(os.environ, PCHAT_TEST_COPY="1" if variant == "purple" else "0")
