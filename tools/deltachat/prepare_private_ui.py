@@ -597,8 +597,137 @@ def prepare(root):
 
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
 
+
+def enable_green_pairing(root):
+    """Expose the pinned core's SecureJoin only on the sender's green build."""
+    project = root / "deltachat-ios.xcodeproj/project.pbxproj"
+    project_src = project.read_text()
+    if project_src.count("CURRENT_PROJECT_VERSION = 182;") != 2:
+        raise SystemExit("Unexpected green bundle version anchors")
+    project.write_text(project_src.replace("CURRENT_PROJECT_VERSION = 182;", "CURRENT_PROJECT_VERSION = 183;"))
+
+    path = root / "deltachat-ios/Chat/ChatViewController.swift"
+    src = path.read_text()
+    src = replace_once(src, 'titleView.accessibilityHint = "同步消息、删除记录及个性化"',
+                       'titleView.accessibilityHint = "邀请配对、同步消息、删除记录及个性化"', "advertise green pairing")
+    src = replace_once(src, "        menu.addAction(sync)\n", """        menu.addAction(sync)
+        menu.addAction(UIAlertAction(title: "邀请配对", style: .default) { [weak self] _ in
+            guard let self, let app = UIApplication.shared.delegate as? AppDelegate else { return }
+            app.appCoordinator.pchatPresentPairing(from: self)
+        })
+""", "green avatar pairing entry")
+    path.write_text(src)
+
+    path = root / "deltachat-ios/Coordinator/AppCoordinator.swift"
+    src = path.read_text()
+    src = replace_once(src, "    func pchatAcceptsChat(accountId: Int, chatId: Int) -> Bool {", r"""    func pchatPresentPairing(from presenter: UIViewController) {
+        let context = dcAccounts.getSelected()
+        guard context.isConfigured(), presenter.presentedViewController == nil else { return }
+        let menu = UIAlertController(title: "安全配对", message: "邀请只私发给对方。对方确认后，选「切换已验证联系人」。旧聊天不会删除。", preferredStyle: .alert)
+        menu.addAction(UIAlertAction(title: "分享邀请链接", style: .default) { [weak self, weak presenter] _ in
+            guard let self, let presenter, let invite = Utils.getInviteLink(context: context, chatId: 0),
+                  let link = self.pchatInviteURL(invite, direct: false) else { return }
+            let share = UIActivityViewController(activityItems: [link], applicationActivities: nil)
+            if let popover = share.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+            }
+            presenter.present(share, animated: true)
+        })
+        menu.addAction(UIAlertAction(title: "复制备用配对码", style: .default) { [weak self] _ in
+            guard let self, let invite = context.getSecurejoinQr(chatId: 0),
+                  let code = self.pchatInviteURL(invite, direct: true)?.absoluteString else { return }
+            // The code is a capability. Keep it local and short-lived until explicitly shared.
+            UIPasteboard.general.setItems([["public.utf8-plain-text": code]], options: [
+                .localOnly: true, .expirationDate: Date().addingTimeInterval(300)
+            ])
+        })
+        menu.addAction(UIAlertAction(title: "切换已验证联系人", style: .default) { [weak self, weak presenter] _ in
+            guard let self, let presenter else { return }
+            self.pchatChooseVerifiedPeer(from: presenter)
+        })
+        menu.addAction(UIAlertAction(title: "取消", style: .cancel))
+        presenter.present(menu, animated: true)
+    }
+
+    private func pchatInviteURL(_ code: String, direct: Bool) -> URL? {
+        let web = "https://i.delta.chat/#"
+        let scheme = "openpgp4fpr:"
+        let prefix: String
+        if code.hasPrefix(web) {
+            prefix = web
+        } else if code.lowercased().hasPrefix(scheme) {
+            prefix = scheme
+        } else {
+            return nil
+        }
+        let unchangedPayload = code.dropFirst(prefix.count)
+        guard !unchangedPayload.isEmpty else { return nil }
+        return URL(string: (direct ? scheme : web) + unchangedPayload)
+    }
+
+    private func pchatChooseVerifiedPeer(from presenter: UIViewController) {
+        let context = dcAccounts.getSelected()
+        guard context.isConfigured(), let ownAddress = context.addr, !ownAddress.isEmpty else { return }
+        let accountID = context.id
+        let current = pchatBoundChatId()
+        let candidates = context.getContacts(flags: 0).compactMap { id -> (Int, String)? in
+            guard id != Int(DC_CONTACT_ID_SELF), id != Int(DC_CONTACT_ID_DEVICE) else { return nil }
+            let chatId = context.getChatIdByContactId(id)
+            guard chatId != 0, chatId != current,
+                  let address = pchatVerifiedAddress(chatId, context: context) else { return nil }
+            return (chatId, address)
+        }.sorted { $0.1 < $1.1 }
+        let message = candidates.isEmpty ? "没找到其他已验证联系人。请等对方确认邀请后再回来检查。" : "请核对对方的新聊天地址。旧聊天不会删除。"
+        let menu = UIAlertController(title: "切换专属聊天", message: message, preferredStyle: .alert)
+        for (chatId, address) in candidates {
+            menu.addAction(UIAlertAction(title: address, style: .default) { [weak self, weak presenter] _ in
+                guard let self, let presenter else { return }
+                let confirm = UIAlertController(title: "确认切换专属聊天？", message: address, preferredStyle: .alert)
+                confirm.addAction(UIAlertAction(title: "取消", style: .cancel))
+                confirm.addAction(UIAlertAction(title: "确认切换", style: .default) { [weak self] _ in
+                    guard let self else { return }
+                    let selected = self.dcAccounts.getSelected()
+                    guard selected.id == accountID, selected.addr == ownAddress,
+                          self.pchatVerifiedAddress(chatId, context: selected) == address else { return }
+                    // This modifies only the active binding, never any timeline or core contact.
+                    let key = "PChat.boundPeer." + String(accountID) + "." + ownAddress
+                    UserDefaults.standard.set(["address": address, "chatId": chatId], forKey: key)
+                    self.pchatRefreshChatRoot()
+                })
+                presenter.present(confirm, animated: true)
+            })
+        }
+        menu.addAction(UIAlertAction(title: candidates.isEmpty ? "知道了" : "取消", style: .cancel))
+        presenter.present(menu, animated: true)
+    }
+
+    func pchatAcceptsChat(accountId: Int, chatId: Int) -> Bool {""", "green invitation and explicit verified replacement")
+
+    old = "PChatWaitingConversationController(onRetry: { [weak self] in self?.pchatRefreshChatRoot() })"
+    new = "PChatWaitingConversationController(onRetry: { [weak self] in self?.pchatRefreshChatRoot() }, onPairing: { [weak self] controller in self?.pchatPresentPairing(from: controller) })"
+    if src.count(old) != 2:
+        raise SystemExit("Unexpected PChat waiting screen anchors")
+    src = src.replace(old, new)
+    src = replace_once(src, "    init(onRetry: @escaping () -> Void) {\n        self.onRetry = onRetry", """    private let onPairing: (UIViewController) -> Void
+
+    init(onRetry: @escaping () -> Void, onPairing: @escaping (UIViewController) -> Void) {
+        self.onRetry = onRetry
+        self.onPairing = onPairing""", "green waiting controller action")
+    src = replace_once(src, "        let stack = UIStackView(arrangedSubviews: [label, retry])", """        let pairing = UIButton(type: .system)
+        pairing.setTitle("邀请配对", for: .normal)
+        pairing.addTarget(self, action: #selector(pairingPressed), for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [label, retry, pairing])""", "green first contact button")
+    src = replace_once(src, "    @objc private func retryPressed() { onRetry() }", """    @objc private func retryPressed() { onRetry() }
+    @objc private func pairingPressed() { onPairing(self) }""", "green waiting action handler")
+    path.write_text(src)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upstream", required=True, type=Path)
+    parser.add_argument("--green-pairing", action="store_true")
     args = parser.parse_args()
     prepare(args.upstream)
+    if args.green_pairing:
+        enable_green_pairing(args.upstream)

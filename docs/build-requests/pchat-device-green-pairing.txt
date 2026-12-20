@@ -1,0 +1,1 @@
+Explicit owner request: build the green PChat-only SecureJoin invitation and verified peer reassignment. Preserve purple, installed account identity, and all existing chat records.
