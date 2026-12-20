@@ -705,7 +705,12 @@ def enable_green_pairing(root):
     func pchatAcceptsChat(accountId: Int, chatId: Int) -> Bool {""", "green invitation and explicit verified replacement")
 
     old = "PChatWaitingConversationController(onRetry: { [weak self] in self?.pchatRefreshChatRoot() })"
-    new = "PChatWaitingConversationController(onRetry: { [weak self] in self?.pchatRefreshChatRoot() }, onPairing: { [weak self] controller in self?.pchatPresentPairing(from: controller) })"
+    new = """PChatWaitingConversationController(
+                onRetry: { [weak self] in self?.pchatRefreshChatRoot() },
+                onPairing: { [weak self] controller in
+                    self?.pchatPresentPairing(from: controller)
+                }
+            )"""
     if src.count(old) != 2:
         raise SystemExit("Unexpected PChat waiting screen anchors")
     src = src.replace(old, new)

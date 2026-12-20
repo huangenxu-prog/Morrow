@@ -1,1 +1,2 @@
 Explicit owner request: build the green PChat-only SecureJoin invitation and verified peer reassignment. Preserve purple, installed account identity, and all existing chat records.
+Retry green build 183 after wrapping the SwiftLint line length violation; no earlier IPA was produced.
