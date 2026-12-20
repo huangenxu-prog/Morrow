@@ -29,7 +29,7 @@ struct PChatFeatureFeedDraft: Codable { var id: String; var text: String; var me
 struct PChatFeatureLikeInput: Codable { var post: String; var liked: Bool }
 struct PChatFeatureCommentInput: Codable { var id: String; var post: String; var text: String }
 struct PChatFeatureCity: Codable, Identifiable { var id: String; var name: String; var first: String; var source: String }
-struct PChatFeatureCredentials: Codable { var endpoint: String; var token: String; var user: String }
+struct PChatFeatureCredentials: Codable, Equatable { var endpoint: String; var token: String; var user: String }
 struct PChatFeaturePersonProfile: Codable, Identifiable, Equatable {
     let id: String
     let name: String
@@ -81,6 +81,23 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
 }
 
 
+private final class PChatActivationTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+private func featureActivationEndpoint(_ input: String) -> URL? {
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard var parts = URLComponents(string: trimmed), parts.scheme == "https",
+          let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
+          parts.query == nil, parts.fragment == nil else { return nil }
+    while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
+    return parts.url
+}
+
 @available(iOS 17.0, *)
 @MainActor final class PChatFeatureStore: ObservableObject {
     @Published private(set) var credentials: PChatFeatureCredentials? = featureReadCredentials()
@@ -107,27 +124,32 @@ private func featureWriteCredentials(_ value: PChatFeatureCredentials) throws {
         appliedSerial = refreshSerial
     }
 
-    func bindPurpleBusinessAccount(_ secret: String) async throws {
-        guard pchatBusinessSlot == "2", let previous = credentials, previous.user != "2" else {
+    func bindPurpleBusinessAccount(_ secret: String, firstInstallEndpoint: String? = nil) async throws {
+        let previous = credentials
+        guard pchatBusinessSlot == "2", previous?.user != "2" else {
             throw URLError(.userAuthenticationRequired)
         }
         let token = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (32...256).contains(token.utf8.count), token.utf8.allSatisfy({ (33...126).contains($0) }),
-              let url = URL(string: previous.endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/v1/profiles"),
-              url.scheme == "https", url.host != nil else {
+              let endpoint = featureActivationEndpoint(previous?.endpoint ?? firstInstallEndpoint ?? "") else {
             throw URLError(.userAuthenticationRequired)
         }
+        let url = endpoint.appendingPathComponent("v1").appendingPathComponent("profiles")
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: request)
+        // Refuse redirects so the private account token cannot be forwarded.
+        let verification = URLSession(configuration: .ephemeral, delegate: PChatActivationTransport(), delegateQueue: nil)
+        defer { verification.finishTasksAndInvalidate() }
+        let (data, response) = try await verification.data(for: request)
         try Task.checkCancellation()
         guard let response = response as? HTTPURLResponse, response.statusCode == 200,
-              response.url == url, credentials?.token == previous.token,
+              response.url == url, credentials == previous,
               let profile = try? JSONDecoder().decode(PChatFeatureProfileSnapshot.self, from: data),
-              profile.me == "2", Set(profile.profiles.map(\.id)) == Set(["1", "2"]) else {
+              profile.me == "2", profile.profiles.count == 2,
+              Set(profile.profiles.map(\.id)) == Set(["1", "2"]) else {
             throw URLError(.userAuthenticationRequired)
         }
-        try activate(PChatFeatureCredentials(endpoint: previous.endpoint, token: token, user: "2"))
+        try activate(PChatFeatureCredentials(endpoint: endpoint.absoluteString, token: token, user: "2"))
         profiles = profile.profiles
     }
 
@@ -947,14 +969,23 @@ struct PChatFeatureFootprints: View {
 @MainActor private struct PChatPurpleBusinessRepair: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: PChatFeatureStore
+    @State private var endpoint = "https://8.153.96.190/morrow"
     @State private var secret = ""
     @State private var busy = false
     @State private var message = ""
+    private var firstInstall: Bool { store.credentials == nil }
 
     var body: some View {
         NavigationStack {
             Form {
-                Text("仅校正紫版的日常和时光。不会更换聊天账号。")
+                Text("只启用日常和时光，不更换聊天账号。")
+                if firstInstall {
+                    TextField("HTTPS 服务地址", text: $endpoint)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .disabled(busy)
+                }
                 SecureField("账号 2 的访问密钥", text: $secret)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -966,18 +997,18 @@ struct PChatFeatureFootprints: View {
                     Task {
                         defer { busy = false }
                         do {
-                            try await store.bindPurpleBusinessAccount(secret)
+                            try await store.bindPurpleBusinessAccount(secret, firstInstallEndpoint: endpoint)
                             secret = ""
                             dismiss()
                         } catch let error as URLError where error.code == .userAuthenticationRequired {
-                            message = "服务端未确认这是账号 2；原身份未更改。"
+                            message = "请核对 HTTPS 服务地址和账号 2 的访问密钥；未保存。"
                         } catch {
                             message = "暂时无法核对或保存，原身份未更改。"
                         }
                     }
-                }.disabled(busy || secret.isEmpty)
+                }.disabled(busy || secret.isEmpty || (firstInstall && featureActivationEndpoint(endpoint) == nil))
             }
-            .navigationTitle("校正紫版身份")
+            .navigationTitle(firstInstall ? "激活专属账户" : "校正紫版身份")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }.disabled(busy)
@@ -985,6 +1016,7 @@ struct PChatFeatureFootprints: View {
             }
         }
         .interactiveDismissDisabled(busy)
+        .onDisappear { secret = "" }
     }
 }
 
@@ -1142,14 +1174,19 @@ enum PChatFeaturePhotoPreparation {
     @ObservedObject var store: PChatFeatureStore
     let locator: PChatFeatureLocator
     let localProfiles: @MainActor () -> PChatLocalDailyProfiles
+    @State private var activatingPurple = false
 
     var body: some View {
         Group {
             if store.credentials == nil {
-                // Do not fake data or add a second login/settings interface.
+                // First-install recovery of the existing account, never public sign-up.
                 VStack(alignment: .leading, spacing: 12) {
                     PChatFeaturePageHeading(title: isDaily ? "日常" : "时光", subtitle: "")
                     Text("等待专属账户激活").font(.subheadline).foregroundStyle(quiet)
+                    if pchatBusinessSlot == "2" {
+                        Button("激活日常和时光") { activatingPurple = true }
+                            .buttonStyle(.borderedProminent)
+                    }
                     Spacer()
                 }
                 .padding(16)
@@ -1168,6 +1205,7 @@ enum PChatFeaturePhotoPreparation {
         }
         .tint(sage)
         .preferredColorScheme(.light)
+        .sheet(isPresented: $activatingPurple) { PChatPurpleBusinessRepair(store: store) }
         .task(id: store.credentials?.token) {
             if store.credentials != nil { await store.refresh(silent: false) }
         }

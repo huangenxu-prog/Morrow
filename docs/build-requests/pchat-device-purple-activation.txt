@@ -1,0 +1,1 @@
+Explicit owner request: build purple only, retaining the installed Delta Chat account and adding first-install verification of existing private business account 2. No secrets, changes to the server, or green build.

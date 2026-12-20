@@ -598,13 +598,40 @@ def prepare(root):
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
 
 
-def enable_green_pairing(root):
-    """Expose the pinned core's SecureJoin only on the sender's green build."""
+def bump_device_build(root):
     project = root / "deltachat-ios.xcodeproj/project.pbxproj"
     project_src = project.read_text()
     if project_src.count("CURRENT_PROJECT_VERSION = 182;") != 2:
-        raise SystemExit("Unexpected green bundle version anchors")
+        raise SystemExit("Unexpected device bundle version anchors")
     project.write_text(project_src.replace("CURRENT_PROJECT_VERSION = 182;", "CURRENT_PROJECT_VERSION = 183;"))
+
+
+def enable_purple_activation(root):
+    """Update a newly verified waiting chat without needing a manual retry."""
+    bump_device_build(root)
+    path = root / "deltachat-ios/Coordinator/AppCoordinator.swift"
+    src = path.read_text()
+    src = replace_once(src,
+                       "        DispatchQueue.main.async { [weak self] in self?.pchatRefreshMessageBadge() }",
+                       """        let event = notification.name
+        let shouldCheckPairing = event == Event.contactsChanged || event == Event.chatModified
+            || event == UIApplication.didBecomeActiveNotification
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if shouldCheckPairing,
+               let nav = self.tabBarController.viewControllers?[self.chatsTab] as? UINavigationController,
+               nav.viewControllers.first is PChatWaitingConversationController {
+                self.pchatRefreshChatRoot()
+            } else {
+                self.pchatRefreshMessageBadge()
+            }
+        }""", "refresh purple waiting chat only after normal verification")
+    path.write_text(src)
+
+
+def enable_green_pairing(root):
+    """Expose the pinned core's SecureJoin only on the sender's green build."""
+    bump_device_build(root)
 
     path = root / "deltachat-ios/Chat/ChatViewController.swift"
     src = path.read_text()
@@ -731,8 +758,12 @@ def enable_green_pairing(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upstream", required=True, type=Path)
-    parser.add_argument("--green-pairing", action="store_true")
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--green-pairing", action="store_true")
+    variant.add_argument("--purple-activation", action="store_true")
     args = parser.parse_args()
     prepare(args.upstream)
     if args.green_pairing:
         enable_green_pairing(args.upstream)
+    elif args.purple_activation:
+        enable_purple_activation(args.upstream)

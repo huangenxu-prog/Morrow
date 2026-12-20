@@ -17,7 +17,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: deltachat-device-${{ github.ref }}
+  group: deltachat-device-${{ github.ref }}${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build purple PChat account activation') && '-purple' || '' }}
   cancel-in-progress: false
 jobs:
   daily-server:
@@ -89,8 +89,10 @@ jobs:
           gem install --user-install cocoapods --version 1.16.2 --no-document
           echo "$(ruby -e 'print Gem.user_dir')/bin" >> "$GITHUB_PATH"
       - name: Select green identity
+        if: ${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build purple PChat account activation')) }}
         run: echo "PCHAT_VARIANT=green" >> "$GITHUB_ENV"
       - name: green — Prepare isolated app before dependency resolution
+        if: ${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build purple PChat account activation')) }}
         run: |
           set -euo pipefail
           mkdir -p evidence dist
@@ -114,6 +116,7 @@ jobs:
           git diff --stat | tee ../evidence/patch-stat.txt
           git submodule status --recursive | tee ../evidence/submodules.txt
       - name: green — Install locked CocoaPods
+        if: ${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build purple PChat account activation')) }}
         working-directory: upstream
         run: |
           set -euo pipefail
@@ -121,11 +124,13 @@ jobs:
           pod _1.16.2_ install --deployment
           git diff --exit-code -- Podfile.lock
       - name: green — Compile complete unsigned arm64 device app
+        if: ${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build purple PChat account activation')) }}
         working-directory: upstream
         run: |
           set -euo pipefail
           xcodebuild -workspace deltachat-ios.xcworkspace -scheme deltachat-ios -configuration Release -destination 'generic/platform=iOS' -derivedDataPath ../build-device ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build 2>&1 | tee ../evidence/build.log
       - name: green — Verify and package unsigned candidate with extension metadata
+        if: ${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build purple PChat account activation')) }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -189,7 +194,7 @@ jobs:
           unzip -tq "$output"
           (cd dist && shasum -a 256 "$name" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
       - name: green — Archive matching crash symbols
-        if: success()
+        if: ${{ success() && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build purple PChat account activation')) }}
         run: |
           set -euo pipefail
           mkdir -p evidence/symbols
@@ -199,14 +204,14 @@ jobs:
             dwarfdump --uuid "$f" >> evidence/symbol-uuids.txt
           done
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ always() && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build purple PChat account activation')) }}
         with:
           name: PChat-DeltaChat-green-evidence
           path: evidence/
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: ${{ success() && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build purple PChat account activation')) }}
         with:
           name: PChat-DeltaChat-green-unsigned
           path: dist/
@@ -220,8 +225,8 @@ jobs:
           git -C upstream clean -fd
           git -C upstream submodule foreach --recursive 'git reset --hard && git clean -fd'
           test -z "$(git -C upstream status --porcelain)"
-          mv evidence evidence-green
-          mv dist dist-green
+          if [[ -d evidence ]]; then mv evidence evidence-green; fi
+          if [[ -d dist ]]; then mv dist dist-green; fi
           echo "PCHAT_VARIANT=purple" >> "$GITHUB_ENV"
       - name: purple — Prepare isolated app before dependency resolution
         if: ${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build green PChat secure pairing')) }}
@@ -229,7 +234,7 @@ jobs:
           set -euo pipefail
           mkdir -p evidence dist
           python3 tools/deltachat/prepare_variant.py --upstream upstream --variant "$PCHAT_VARIANT" --app-identifier-prefix "$PCHAT_PREFIX" --icon-renderer ios/Design/RenderPChatIcon.swift | tee evidence/identity.json
-          python3 tools/deltachat/prepare_private_ui.py --upstream upstream | tee evidence/private-ui.txt
+          python3 tools/deltachat/prepare_private_ui.py --upstream upstream --purple-activation | tee evidence/private-ui.txt
           if [[ "$PCHAT_STANDALONE" == true ]]; then
             python3 tools/deltachat/prepare_standalone.py --upstream upstream | tee evidence/standalone.txt
           fi
@@ -278,6 +283,7 @@ jobs:
           assert len(matches)==1, 'Main bundle not found or ambiguous'
           app, info=matches[0]
           assert info['CFBundleDisplayName']==r['displayName']
+          assert info['CFBundleVersion']=='183'
           assert info['CFBundleSupportedPlatforms']==['iPhoneOS']
           assert 'voip' not in info['UIBackgroundModes'] and 'audio' in info['UIBackgroundModes']
           arch=subprocess.check_output(['xcrun','lipo','-archs',str(app/info['CFBundleExecutable'])],text=True).strip()
