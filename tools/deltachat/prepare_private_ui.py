@@ -598,17 +598,17 @@ def prepare(root):
     print("PCHAT_PRIVATE_UI_PREPARED (UI only; authorization not enforced)")
 
 
-def bump_device_build(root):
+def bump_device_build(root, build):
     project = root / "deltachat-ios.xcodeproj/project.pbxproj"
     project_src = project.read_text()
     if project_src.count("CURRENT_PROJECT_VERSION = 182;") != 2:
         raise SystemExit("Unexpected device bundle version anchors")
-    project.write_text(project_src.replace("CURRENT_PROJECT_VERSION = 182;", "CURRENT_PROJECT_VERSION = 183;"))
+    project.write_text(project_src.replace("CURRENT_PROJECT_VERSION = 182;", f"CURRENT_PROJECT_VERSION = {build};"))
 
 
 def enable_purple_activation(root):
-    """Update a newly verified waiting chat without needing a manual retry."""
-    bump_device_build(root)
+    """Allow the existing purple account to send SecureJoin invitations."""
+    enable_pairing(root, build=184)
     path = root / "deltachat-ios/Coordinator/AppCoordinator.swift"
     src = path.read_text()
     src = replace_once(src,
@@ -629,9 +629,9 @@ def enable_purple_activation(root):
     path.write_text(src)
 
 
-def enable_green_pairing(root):
-    """Expose the pinned core's SecureJoin only on the sender's green build."""
-    bump_device_build(root)
+def enable_pairing(root, build=183):
+    """Expose the pinned core's SecureJoin for this app variant."""
+    bump_device_build(root, build)
 
     path = root / "deltachat-ios/Chat/ChatViewController.swift"
     src = path.read_text()
@@ -764,6 +764,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     prepare(args.upstream)
     if args.green_pairing:
-        enable_green_pairing(args.upstream)
+        enable_pairing(args.upstream)
     elif args.purple_activation:
         enable_purple_activation(args.upstream)

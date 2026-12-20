@@ -1,0 +1,1 @@
+Owner-confirmed purple-only device build: enable sending existing SecureJoin invites so the green device receives; retain current account and business data. No server deployment.

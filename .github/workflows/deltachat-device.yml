@@ -283,7 +283,7 @@ jobs:
           assert len(matches)==1, 'Main bundle not found or ambiguous'
           app, info=matches[0]
           assert info['CFBundleDisplayName']==r['displayName']
-          assert info['CFBundleVersion']=='183'
+          assert info['CFBundleVersion']=='184'
           assert info['CFBundleSupportedPlatforms']==['iPhoneOS']
           assert 'voip' not in info['UIBackgroundModes'] and 'audio' in info['UIBackgroundModes']
           arch=subprocess.check_output(['xcrun','lipo','-archs',str(app/info['CFBundleExecutable'])],text=True).strip()
